@@ -1306,3 +1306,22 @@ it, wait on it, and see a pod machine's kind from `hc machine ls'."
 
 (provide 'test-herdr-core-features)
 ;;; test-herdr-core-features.el ends here
+
+(ert-deftest herdr-core-reattach-buffer-runs-attach-again-in-the-same-buffer ()
+  "A reattach starts `hc attach' for the buffer's address and observe flag."
+  (let (calls)
+    (with-temp-buffer
+      (setq herdr-core--attached-address "m:1:2" herdr-core--observing t)
+      (cl-letf (((symbol-function 'eat-exec)
+                 (lambda (buf name cmd start switches) (push (list buf name cmd start switches) calls)))
+                ((symbol-function 'herdr-core--command) (lambda (&rest args) (cons "hc" args))))
+        (should (eq (herdr-core-reattach-buffer (current-buffer)) (current-buffer))))
+      (pcase-let ((`((,buf ,name ,cmd ,start ,switches)) calls))
+        (should (eq buf (current-buffer)))
+        (should (equal name (buffer-name)))
+        (should (equal cmd "hc"))
+        (should-not start)
+        (should (equal switches (herdr-core--attach-args "m:1:2" t)))))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'eat-exec) (lambda (&rest _) (error "not an attach buffer"))))
+        (should-not (herdr-core-reattach-buffer (current-buffer)))))))

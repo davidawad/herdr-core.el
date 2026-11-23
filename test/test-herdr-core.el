@@ -52,6 +52,7 @@
   (declare (indent 0))
   `(let ((herdr-core--terminals (make-hash-table :test 'equal))
          (herdr-core--pending "")
+         (herdr-core--pending-chunks nil)
          (herdr-core--refresh-timer nil)
          (herdr-core--snapshot-seen nil)
          (herdr-core--error-notified nil)
@@ -139,7 +140,8 @@ calls the buffer-local `window-buffer-change-functions' (with the window)."
           (when (buffer-live-p buf) (kill-buffer buf)))))))
 
 (ert-deftest herdr-core-event-refresh-and-mode-line-run-one-filter-pass ()
-  "An event, the refresh after it and three mode-line segments filter the terminals once."
+  "An event, the refresh after it and three mode-line segments filter the terminals once.
+The event itself asks the filters about its own terminal, before and after."
   (test-herdr-core--fresh
     (let* ((calls 0)
            (herdr-core-filter-functions (list (lambda (_) (setq calls (1+ calls)) t)))
@@ -156,7 +158,7 @@ calls the buffer-local `window-buffer-change-functions' (with the window)."
             (herdr-core--refresh)
             (dotimes (_ 3) (should (stringp (herdr-core-mode-line-segment))))
             (should (> (test-herdr-core--visible-count) 0))
-            (should (= calls (test-herdr-core--visible-count)))
+            (should (= calls (+ 2 (test-herdr-core--visible-count))))
             (should (= (herdr-core-count '("blocked")) 2)))
         (when (buffer-live-p buf) (kill-buffer buf))))))
 
@@ -180,7 +182,9 @@ sort predicate change, and each call returns a list its caller may change."
       (should (= calls 0))
       ;; The terminals change.
       (test-herdr-core--feed (car (test-herdr-core--lines "changes.jsonl")))
-      (should (> calls 0))
+      (setq calls 0)
+      (should (equal (car (test-herdr-core--addresses)) "orion/t2"))
+      (should (>= calls (test-herdr-core--visible-count)))
       (setq calls 0)
       (should (equal (car (test-herdr-core--addresses)) "orion/t2"))
       (should (= calls 0))
@@ -729,6 +733,67 @@ herdr-core-agents and the picker when the pod's machine joins, and go when it le
     (let ((r (gethash "t1" herdr-core--terminals)))
       (should (equal (alist-get 'name r) "here"))
       (should (equal (alist-get 'name (alist-get 'foreground r)) "sleep")))))
+
+;; An event's cost does not grow with the fleet (dot-nppp8.4).
+
+(defun test-herdr-core--many (n)
+  "N live, working terminals t1..tN, as parsed records."
+  (cl-loop for i from 1 to n
+           collect `((address . ,(format "t%d" i)) (state . "live") (status . "working"))))
+
+(ert-deftest herdr-core-an-event-compares-one-terminal-however-many-there-are ()
+  "A status event runs the hook for its terminal and builds no list of the others."
+  (test-herdr-core--fresh
+    (let ((changes nil) (built 0))
+      (setq herdr-core-status-change-functions
+            (list (lambda (agent old new) (push (list (alist-get 'address agent) old new) changes))))
+      (herdr-core-apply `((terminals . ,(test-herdr-core--many 300))))
+      (should (= (length (herdr-core-list)) 300))
+      (let ((orig (symbol-function 'herdr-core--agent)))
+        (cl-letf (((symbol-function 'herdr-core--agent)
+                   (lambda (record) (setq built (1+ built)) (funcall orig record))))
+          (herdr-core--filter
+           nil (concat (test-herdr-core--json
+                        '((method . "event")
+                          (params . ((type . "status") (terminal . "t7")
+                                     (data . ((status . ((state . "blocked")))))))))
+                       "\n"))))
+      (should (equal changes '(("t7" "working" "blocked"))))
+      (should (<= built 2))
+      ;; The list still follows the event.
+      (should (equal (alist-get 'status (car (herdr-core-list))) "blocked")))))
+
+(ert-deftest herdr-core-an-event-of-an-unlisted-terminal-runs-no-status-change ()
+  (test-herdr-core--fresh
+    (let ((changes nil) (herdr-core-labelled-only t))
+      (setq herdr-core-status-change-functions (list (lambda (&rest args) (push args changes))))
+      (herdr-core-apply `((terminals . ,(test-herdr-core--many 3))))
+      (herdr-core-apply '((method . "event")
+                          (params . ((type . "status") (terminal . "t2")
+                                     (data . ((status . ((state . "blocked")))))))))
+      (should (null changes)))))
+
+(ert-deftest herdr-core-a-line-in-many-reads-is-applied-once-when-it-ends ()
+  "A snapshot longer than one read is joined and parsed once, at its newline."
+  (test-herdr-core--fresh
+    (let ((line (concat (test-herdr-core--json
+                         `((terminals . ,(vconcat (test-herdr-core--many 50)))))
+                        "\n"))
+          (applied 0))
+      (let ((orig (symbol-function 'herdr-core-apply)))
+        (cl-letf (((symbol-function 'herdr-core-apply)
+                   (lambda (message) (setq applied (1+ applied)) (funcall orig message))))
+          (cl-loop for pos from 0 below (1- (length line)) by 64
+                   do (herdr-core--filter
+                       nil (substring line pos (min (1- (length line)) (+ pos 64)))))
+          ;; Every byte but the newline is in: nothing applied, nothing to redraw.
+          (should (= applied 0))
+          (should (null herdr-core--refresh-timer))
+          (herdr-core--filter nil "\n")))
+      (should (= applied 1))
+      (should (= (length (herdr-core-list)) 50))
+      (should (equal herdr-core--pending ""))
+      (should (null herdr-core--pending-chunks)))))
 
 (provide 'test-herdr-core)
 ;;; test-herdr-core.el ends here

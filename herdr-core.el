@@ -804,6 +804,10 @@ Call `herdr-core--terminals-changed' after writing it.")
 
 (defvar herdr-core--process nil "The `hc events' process.")
 (defvar herdr-core--pending "" "A partial line of the event stream.")
+(defvar herdr-core--pending-chunks nil
+  "Output received since `herdr-core--pending' that holds no newline, newest first.
+A long line (a snapshot of many terminals) arrives in many reads; they are
+joined once, when its newline arrives, not once per read.")
 (defvar herdr-core--refresh-timer nil)
 (defvar herdr-core--reconnect-timer nil)
 (defvar herdr-core--poll-timer nil)
@@ -1045,28 +1049,55 @@ list; each call returns a fresh list (of shared agent alists)."
 (defun herdr-core--run-status-changes (before)
   "Run `herdr-core-status-change-functions' for agents whose status left BEFORE's."
   (when before
-    (dolist (agent (herdr-core-list))
-      (when-let* ((was (assoc (alist-get 'address agent) before)))
-        (unless (equal (cdr was) (alist-get 'status agent))
-          (run-hook-with-args 'herdr-core-status-change-functions
-                              agent (cdr was) (alist-get 'status agent)))))))
+    (let ((was (make-hash-table :test #'equal :size (length before))))
+      (dolist (cell before) (puthash (car cell) cell was))
+      (dolist (agent (herdr-core-list))
+        (when-let* ((cell (gethash (alist-get 'address agent) was)))
+          (unless (equal (cdr cell) (alist-get 'status agent))
+            (run-hook-with-args 'herdr-core-status-change-functions
+                                agent (cdr cell) (alist-get 'status agent))))))))
+
+(defun herdr-core--shown-agent (address)
+  "The agent `herdr-core-list' shows for ADDRESS, or nil when it lists none."
+  (when-let* ((record (and address (gethash address herdr-core--terminals)))
+              ((herdr-core--visible-p record))
+              (agent (herdr-core--agent record))
+              ((run-hook-with-args-until-failure 'herdr-core-filter-functions agent)))
+    agent))
+
+(defun herdr-core--apply-one (params)
+  "Apply PARAMS, an event of one terminal, and run its status change.
+An event touches one record, so only that terminal's status is compared:
+the cost of an event does not grow with the number of terminals."
+  (let* ((address (alist-get 'terminal params))
+         (was (and herdr-core--snapshot-seen (herdr-core--shown-agent address))))
+    (herdr-core--apply-event params)
+    (when-let* ((was)
+                (agent (herdr-core--shown-agent address))
+                ((not (equal (alist-get 'status was) (alist-get 'status agent)))))
+      (run-hook-with-args 'herdr-core-status-change-functions
+                          agent (alist-get 'status was) (alist-get 'status agent)))))
 
 (defun herdr-core-apply (message)
   "Apply one parsed line MESSAGE of `hc events --json'.
 Runs `herdr-core-status-change-functions' for each agent whose status changed."
   (let ((method (alist-get 'method message))
-        (params (alist-get 'params message))
-        (before (and herdr-core--snapshot-seen (herdr-core--statuses))))
+        (params (alist-get 'params message)))
     (cond
      ((and (null method) (assq 'terminals message))
-      (herdr-core--reset (alist-get 'terminals message))
+      (herdr-core--apply-snapshot (alist-get 'terminals message))
       (herdr-core--stop-poll))
-     ((equal method "missed") (herdr-core--reset (alist-get 'terminals params)))
-     ((equal method "event") (herdr-core--apply-event params))
+     ((equal method "missed") (herdr-core--apply-snapshot (alist-get 'terminals params)))
+     ((equal method "event") (herdr-core--apply-one params))
      ;; A machine left (its terminals' removed events follow).
      ((assq 'removed message) (herdr-core--refresh-machines)))
-    (herdr-core--run-status-changes before)
     (run-hook-with-args 'herdr-core-event-functions message)))
+
+(defun herdr-core--apply-snapshot (terminals)
+  "Replace every record with TERMINALS and run the status changes it brings."
+  (let ((before (and herdr-core--snapshot-seen (herdr-core--statuses))))
+    (herdr-core--reset terminals)
+    (herdr-core--run-status-changes before)))
 
 (defun herdr-core--parse (line)
   "LINE as an alist, or nil when it is not a JSON object."
@@ -1078,15 +1109,21 @@ Runs `herdr-core-status-change-functions' for each agent whose status changed."
 
 (defun herdr-core--filter (_process output)
   "Apply each whole line of OUTPUT, keeping a partial line for later."
-  (let ((lines (split-string (concat herdr-core--pending output) "\n")))
-    (setq herdr-core--pending (car (last lines)))
-    (dolist (line (butlast lines))
-      (when-let* ((message (herdr-core--parse line)))
-        (herdr-core-apply message))))
+  (if (not (string-search "\n" output))
+      (push output herdr-core--pending-chunks)
+    (let ((lines (split-string
+                  (apply #'concat herdr-core--pending
+                         (nreverse (cons output herdr-core--pending-chunks)))
+                  "\n")))
+      (setq herdr-core--pending (car (last lines))
+            herdr-core--pending-chunks nil)
+      (dolist (line (butlast lines))
+        (when-let* ((message (herdr-core--parse line)))
+          (herdr-core-apply message)))
+      (herdr-core--schedule-refresh)))
   (when herdr-core--error-notified
     (setq herdr-core--error-notified nil)
-    (message "herdr-core: hc reachable again"))
-  (herdr-core--schedule-refresh))
+    (message "herdr-core: hc reachable again")))
 
 (defun herdr-core--wanted-p ()
   "Non-nil while something shows the state: the mode or the list buffer."
@@ -1121,7 +1158,7 @@ Runs `herdr-core-status-change-functions' for each agent whose status changed."
   (if (eq herdr-core-refresh-policy 'poll)
       (herdr-core--start-poll)
     (unless (process-live-p herdr-core--process)
-      (setq herdr-core--pending "")
+      (setq herdr-core--pending "" herdr-core--pending-chunks nil)
       (let ((process-environment (herdr-core--environment)))
         (setq herdr-core--process
               (make-process
@@ -1578,6 +1615,32 @@ Dead ones are killed."
           (and (> herdr-core-attach-history 0)
                (list "--history" (number-to-string herdr-core-attach-history)))
           (list address)))
+
+(declare-function eat-exec "eat" (buffer name command startfile switches))
+(declare-function eat-term-delete "eat" (terminal))
+(declare-function eat-term-beginning "eat" (terminal))
+(declare-function eat-term-end "eat" (terminal))
+(defvar eat-terminal)
+
+(defun herdr-core-reattach-buffer (buffer)
+  "Run `hc attach' again in BUFFER, an attach buffer whose process ended.
+The address and the observe flag are the buffer's own.  Its old screen
+stays above the new session.  Return BUFFER, or nil when BUFFER is not
+an attach buffer or eat is not loaded."
+  (when (and (buffer-live-p buffer) (fboundp 'eat-exec)
+             (buffer-local-value 'herdr-core--attached-address buffer))
+    (with-current-buffer buffer
+      (let ((command (apply #'herdr-core--command
+                            (herdr-core--attach-args herdr-core--attached-address
+                                                     herdr-core--observing))))
+        (when (and (boundp 'eat-terminal) eat-terminal)
+          (let ((inhibit-read-only t))
+            (remove-text-properties (eat-term-beginning eat-terminal) (eat-term-end eat-terminal)
+                                    '(read-only nil field nil)))
+          (eat-term-delete eat-terminal)
+          (setq eat-terminal nil))
+        (eat-exec buffer (buffer-name) (car command) nil (cdr command))
+        buffer))))
 
 (defun herdr-core--create-attach-buffer (address &optional observe action)
   "Attach to ADDRESS in a new buffer (watching only with OBSERVE) and show it.
