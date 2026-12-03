@@ -2607,7 +2607,25 @@ it, wait on it, and see a pod machine's kind from `hc machine ls'."
     (cl-letf (((symbol-function 'herdr-core--invoking-key) (lambda () 'new))
               ((symbol-function 'transient-setup) (lambda (prefix) prefix)))
       (should (eq (herdr-core-menu) 'herdr-core-menu))
-      (should (eq herdr-core--menu-repeat-key 'new)))))
+      (should (eq herdr-core--menu-repeat-key 'new))))
+  (let ((herdr-core-menu-key "C-c h"))
+    (cl-letf (((symbol-function 'herdr-core--invoking-key) (lambda () "ignored"))
+              ((symbol-function 'transient-setup) (lambda (prefix) (list prefix 'opened))))
+      (should (equal (herdr-core-menu) '(herdr-core-menu opened)))
+      (should (equal herdr-core--menu-repeat-key "C-c h")))))
+
+(ert-deftest herdr-core-read-attach-forwards-the-current-agent-result ()
+  "Read attach returns the attach action's result for each current agent."
+  (let ((herdr-core--attached-address "first") attached)
+    (cl-letf (((symbol-function 'herdr-core--find-agent)
+               (lambda (address) (and (equal address "first") '((address . "first")))))
+              ((symbol-function 'herdr-core--attach-agent)
+               (lambda (agent) (setq attached agent) (alist-get 'address agent))))
+      (should (equal (herdr-core-read-attach) "first"))
+      (should (equal attached '((address . "first"))))
+      (setq herdr-core--attached-address "second")
+      (should (equal (herdr-core-read-attach) "second"))
+      (should (equal attached '((address . "second")))))))
 
 (ert-deftest herdr-core-filter-follow-and-sort-cover-fallbacks ()
   "Streaming, follow, and sort helpers handle their fallback inputs."
