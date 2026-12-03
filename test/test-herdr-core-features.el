@@ -2639,9 +2639,11 @@ it, wait on it, and see a pod machine's kind from `hc machine ls'."
   (let (read-refresh list-refresh)
     (with-temp-buffer
       (herdr-core-read-mode)
-      (cl-letf (((symbol-function 'herdr-core-read-refresh) (lambda () (setq read-refresh t))))
-        (funcall revert-buffer-function nil nil)
-        (should read-refresh)))
+      (cl-letf (((symbol-function 'herdr-core-read-refresh)
+                 (lambda () (pop read-refresh))))
+        (setq read-refresh '(first-refresh second-refresh))
+        (should (eq (funcall revert-buffer-function nil nil) 'first-refresh))
+        (should (eq (funcall revert-buffer-function nil nil) 'second-refresh))))
     (with-temp-buffer
       (herdr-core-agents-mode)
       (cl-letf (((symbol-function 'herdr-core-agents-refresh) (lambda () (setq list-refresh t))))
