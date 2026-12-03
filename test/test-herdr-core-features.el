@@ -1055,9 +1055,15 @@ a machine leaving or a new machine's terminal asks hc machine ls again."
       (should (equal polls '(poll)))
       (should (equal timers '(timer)))
       (should (eq herdr-core--reconnect-timer 'reconnect-timer))
+      ;; If the same process is reported again before reconnecting, retain
+      ;; the existing timer instead of scheduling another one.
+      (setq herdr-core--process 'stream)
+      (herdr-core--sentinel 'stream "finished")
+      (should (eq herdr-core--reconnect-timer 'reconnect-timer))
+      (should (equal timers '(timer)))
       (setq herdr-core--process 'new-stream)
       (herdr-core--sentinel 'stream "finished")
-      (should (equal polls '(poll)))
+      (should (equal polls '(poll poll)))
       (should (equal timers '(timer)))))
   (let ((herdr-core--process 'unwanted-stream) (herdr-core--reconnect-timer nil)
         (herdr-core--error-notified t) (herdr-core-mode nil) timers)
