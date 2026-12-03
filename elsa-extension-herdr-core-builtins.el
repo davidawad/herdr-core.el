@@ -6,11 +6,64 @@
 
 (require 'elsa)
 (require 'elsa-declare)
+(require 'elsa-analyser)
+(require 'elsa-types)
+(require 'seq)
+
+;; Prefer broad, truthful predicate signatures here. Elsa's built-in flow
+;; narrowing currently assigns frame-configuration to several negative
+;; branches in this package, so these bool results avoid that false type.
+(dolist (predicate '(floatp numberp integerp symbolp consp stringp buffer-live-p
+                     window-live-p process-live-p))
+  (put predicate 'elsa-type (elsa-make-type (function (mixed) bool))))
+(put 'derived-mode-p 'elsa-type
+     (elsa-make-type (function (&rest symbol) bool)))
+
+(put 'buffer-local-value 'elsa-type
+     (elsa-make-type (function (symbol mixed) mixed)))
+(put 'get-buffer-window 'elsa-type
+     (elsa-make-type (function (mixed mixed) (or window nil))))
+(put 'get-buffer-create 'elsa-type
+     (elsa-make-type (function (mixed mixed) buffer)))
+(put 'set-buffer 'elsa-type
+     (elsa-make-type (function (mixed) buffer)))
+(put 'get-buffer 'elsa-type
+     (elsa-make-type (function (mixed) (or buffer nil))))
+(put 'window-buffer 'elsa-type
+     (elsa-make-type (function (window) buffer)))
+(put 'window-in-direction 'elsa-type
+     (elsa-make-type (function (symbol (or window nil)) (or window nil))))
+(put 'frame-width 'elsa-type (elsa-make-type (function (mixed) int)))
+(put 'goto-char 'elsa-type
+     (elsa-make-type (function ((or int marker)) int)))
+
+(defun elsa--herdr-core-builtins-analyse-setq (orig form scope state)
+  "Check assignments against declared types after Elsa flow narrowing."
+  (dolist (assignment (seq-partition (elsa-cdr form) 2))
+    (let* ((place (car assignment))
+           (declared (elsa-state-get-defvar state (elsa-get-name place)))
+           (name (elsa-get-name place)))
+      (when declared
+        (elsa-scope-assign-var
+         scope (elsa-variable :name name :type (elsa-get-type declared)))))
+  (funcall orig form scope state)))
+
+(advice-add 'elsa--analyse:setq :around #'elsa--herdr-core-builtins-analyse-setq)
 
 (defun elsa--herdr-core-builtins (orig file &optional state no-log)
   "Supply accurate built-in signatures while Elsa analyzes FILE."
   (when (string= (file-name-nondirectory file) "herdr-core.el")
     (let ((elsa-global-state (or state elsa-global-state)))
+      (elsa-declare-defvar current-prefix-arg mixed)
+      (elsa-declare-defvar herdr-core-attach-history number)
+      (elsa-declare-defvar herdr-core-control-list-width number)
+      (elsa-declare-defvar herdr-core-group-by mixed)
+      (elsa-declare-defvar herdr-core--list-group-by mixed)
+      (elsa-declare-defvar herdr-core--agents-buffer-name string)
+      (elsa-declare-defvar herdr-core--follow-window (or window nil))
+      (elsa-declare-defvar herdr-core--snapshot-seen (or bool nil))
+      (elsa-declare-defvar herdr-core--error-notified (or bool nil))
+      (elsa-declare-defvar herdr-core--machines mixed)
       (elsa-declare-defun alist-get (key alist &optional default remove)
         (function (mixed mixed mixed mixed) mixed))
       (elsa-declare-defun car-safe (object) (function (mixed) mixed))
@@ -19,6 +72,10 @@
         (function (mixed (list mixed) mixed) (or (cons mixed mixed) nil)))
       (elsa-declare-defun assq (key alist)
         (function (mixed (list mixed)) (or (cons mixed mixed) nil)))
+      (elsa-declare-defun assoc (key alist &optional testfn)
+        (function (mixed (list mixed) mixed) (or (cons mixed mixed) nil)))
+      (elsa-declare-defun mapcar (function sequence)
+        (function (mixed (list mixed)) (list mixed)))
       (elsa-declare-defun buffer-live-p (buffer-or-name)
         (function ((or buffer string)) bool))
       (elsa-declare-defun buffer-local-value (symbol buffer-or-name)
@@ -30,13 +87,17 @@
       (elsa-declare-defun set-buffer (buffer-or-name)
         (function ((or buffer string)) buffer))
       (elsa-declare-defun get-buffer (buffer-name)
-        (function (string) (or buffer nil)))
+        (function ((or buffer string)) (or buffer nil)))
+      (elsa-declare-defun make-process (&rest properties)
+        (function (&rest mixed) process))
+      (elsa-declare-defun intern (name &optional obarray)
+        (function (string mixed) symbol))
       (elsa-declare-defun window-live-p (window)
         (function (window) bool))
       (elsa-declare-defun window-buffer (window)
         (function (window) buffer))
       (elsa-declare-defun window-in-direction (direction &optional window)
-        (function (symbol window) (or window nil)))
+        (function (symbol (or window nil)) (or window nil)))
       (elsa-declare-defun frame-width (&optional frame)
         (function (mixed) int))
       (elsa-declare-defun round (number) (function (number) int))
@@ -50,10 +111,25 @@
         (function (number &rest number) bool))
       (elsa-declare-defun > (number &rest more-numbers)
         (function (number &rest number) bool))
+      (elsa-declare-defun max (number &rest more-numbers)
+        (function (number &rest number) number))
+      (elsa-declare-defun / (number &rest more-numbers)
+        (function (number &rest number) number))
+      (elsa-declare-defun 1+ (number) (function (number) number))
+      (elsa-declare-defun truncate (number &optional divisor)
+        (function (number number) int))
+      (elsa-declare-defun float-time (&optional time) (function (mixed) number))
+      (elsa-declare-defun zerop (number) (function (number) bool))
       (elsa-declare-defun goto-char (position) (function ((or int marker)) int))
       (elsa-declare-defun point () (function nil int))
       (elsa-declare-defun point-min () (function nil int))
       (elsa-declare-defun eobp () (function nil bool))
+      (elsa-declare-defun window-parent (window)
+        (function (window) (or window nil)))
+      (elsa-declare-defun split-window (window &optional size side window-parameters)
+        (function (window mixed symbol mixed) window))
+      (elsa-declare-defun with-selected-window (window &rest body)
+        (function (window &rest mixed) mixed))
       (elsa-declare-defun derived-mode-p (&rest modes) (function (&rest symbol) bool))
       (elsa-declare-defun floatp (object) (function (mixed) bool))
       (elsa-declare-defun integerp (object) (function (mixed) bool))

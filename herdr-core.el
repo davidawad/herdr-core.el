@@ -302,7 +302,7 @@ KIND is nil (attach), \"observe\" or \"read\"; TITLE is `herdr-core-title'."
   :type '(alist :key-type string :value-type string)
   :group 'herdr-core-agents)
 
-;; (herdr-core-status-priority :: mixed)
+;; (herdr-core-status-priority :: (list (list mixed)))
 (defcustom herdr-core-status-priority
   '(("blocked" . 0) ("error" . 1) ("done" . 2) ("working" . 3) ("idle" . 4) ("unknown" . 5))
   "Attention order of statuses: lower comes first."
@@ -511,7 +511,7 @@ shows them (and may call `herdr-core-attach-in-window')."
   :type 'boolean
   :group 'herdr-core-display)
 
-;; (herdr-core-attach-history :: mixed)
+;; (herdr-core-attach-history :: number)
 (defcustom herdr-core-attach-history 0
   "Scrollback lines `hc attach' shows first (its --history)."
   :type 'natnum
@@ -917,11 +917,11 @@ A long line (a snapshot of many terminals) arrives in many reads; they are
 joined once, when its newline arrives, not once per read.")
 ;; (herdr-core--refresh-timer :: mixed)
 (defvar herdr-core--refresh-timer nil)
-;; (herdr-core--reconnect-timer :: mixed)
+;; (herdr-core--reconnect-timer :: (or mixed nil))
 (defvar herdr-core--reconnect-timer nil)
-;; (herdr-core--poll-timer :: mixed)
+;; (herdr-core--poll-timer :: (or mixed nil))
 (defvar herdr-core--poll-timer nil)
-;; (herdr-core--error-notified :: mixed)
+;; (herdr-core--error-notified :: (or bool nil))
 (defvar herdr-core--error-notified nil)
 ;; (herdr-core--machines :: mixed)
 (defvar herdr-core--machines nil "`hc machine ls' entries, or nil before the first.")
@@ -1008,6 +1008,12 @@ joined once, when its newline arrives, not once per read.")
   "AGENT's attention priority."  (cl-check-type agent mixed)
 
   (or (cdr (assoc (alist-get 'status agent) herdr-core-status-priority)) 9))
+
+;; (herdr-core--increment-integer :: (function (int) int))
+(defun herdr-core--increment-integer (number)
+  "Return integer NUMBER plus one."  (cl-check-type number integer)
+
+  (truncate (1+ number)))
 
 ;; (herdr-core-sort-by-attention :: (function (mixed mixed) mixed))
 (defun herdr-core-sort-by-attention (a b)
@@ -1131,15 +1137,24 @@ list; each call returns a fresh list (of shared agent alists)."
   (cl-check-type by mixed)
 
   (let (groups)
+    ;; (var groups :: (or mixed nil))
     (dolist (a agents)
       (let* ((g (herdr-core-group-of a by))
              (cell (assoc g groups)))
         (if cell (setcdr cell (cons a (cdr cell)))
           (push (list g a) groups))))
-    (setq groups (mapcar (lambda (c) (cons (car c) (nreverse (cdr c)))) (nreverse groups)))
-    (if (eq herdr-core-group-order 'name)
-        (sort groups (lambda (x y) (string< (or (car x) "") (or (car y) ""))))
-      groups)))
+    (let ((groups (herdr-core--finish-groups groups)))
+      (if (eq herdr-core-group-order 'name)
+          (sort groups (lambda (x y) (string< (or (car x) "") (or (car y) ""))))
+        groups))))
+
+;; (herdr-core--finish-groups :: (function (mixed) mixed))
+(defun herdr-core--finish-groups (groups)
+  "Return GROUPS with each group in original agent order."
+  (cl-check-type groups mixed)
+
+  (mapcar (lambda (cell) (cons (car cell) (nreverse (cdr cell))))
+          (nreverse groups)))
 
 ;; (herdr-core--count-phrase :: (function (mixed) mixed))
 (defun herdr-core--count-phrase (agents)
@@ -1301,7 +1316,7 @@ Runs `herdr-core-status-change-functions' for each agent whose status changed." 
 (defun herdr-core--filter (_process output)
   "Apply each whole line of OUTPUT, keeping a partial line for later."  (cl-check-type output mixed)
 
-  ;; (var herdr-core--error-notified :: mixed)
+  ;; (var herdr-core--error-notified :: bool)
 
   (if (not (string-search "\n" output))
       (push output herdr-core--pending-chunks)
@@ -1328,8 +1343,8 @@ Runs `herdr-core-status-change-functions' for each agent whose status changed." 
 (defun herdr-core--sentinel (process _event)
   "Start the stream again later when PROCESS ends and it is still wanted."  (cl-check-type process mixed)
 
-  ;; (var herdr-core--snapshot-seen :: mixed)
-  ;; (var herdr-core--reconnect-timer :: mixed)
+  ;; (var herdr-core--snapshot-seen :: bool)
+  ;; (var herdr-core--reconnect-timer :: (or mixed nil))
 
   (when (and (eq process herdr-core--process) (not (process-live-p process)))
     (setq herdr-core--process nil herdr-core--snapshot-seen nil)
@@ -1384,7 +1399,7 @@ Runs `herdr-core-status-change-functions' for each agent whose status changed." 
 ;; (herdr-core-stop :: (function () mixed))
 (defun herdr-core-stop ()
   "Stop following hc."
-  ;; (var herdr-core--reconnect-timer :: mixed)
+  ;; (var herdr-core--reconnect-timer :: (or mixed nil))
   (when herdr-core--reconnect-timer
     (cancel-timer herdr-core--reconnect-timer)
     (setq herdr-core--reconnect-timer nil))
@@ -1405,7 +1420,7 @@ Runs `herdr-core-status-change-functions' for each agent whose status changed." 
 ;; (herdr-core--stop-poll :: (function () mixed))
 (defun herdr-core--stop-poll ()
   "Stop polling."
-  ;; (var herdr-core--poll-timer :: mixed)
+  ;; (var herdr-core--poll-timer :: (or mixed nil))
   (when herdr-core--poll-timer
     (cancel-timer herdr-core--poll-timer)
     (setq herdr-core--poll-timer nil)))
@@ -1647,8 +1662,9 @@ name another address's buffer holds gets a <N> suffix."  (cl-check-type address 
     (if (not (funcall taken (get-buffer name)))
         name
       (let ((n 2) candidate)
+        ;; (var n :: number)
         (while (funcall taken (get-buffer (setq candidate (format "%s<%d>" name n))))
-          (setq n (1+ n)))
+        (setq n (herdr-core--increment-integer n)))
         candidate))))
 
 ;;; Picking
@@ -1835,7 +1851,7 @@ is doing; titles share their space prefix), else its display name."  (cl-check-t
     (select-window (posn-window (event-start event)))
     (herdr-core--attach-agent agent)))
 
-;; (herdr-core--header-segment :: (function (mixed mixed) mixed))
+;; (herdr-core--header-segment :: (function (mixed mixed) string))
 (defun herdr-core--header-segment (agent current)
   "Clickable header-line segment for AGENT; the CURRENT address is highlighted."  (cl-check-type agent mixed)
   (cl-check-type current mixed)
@@ -1876,14 +1892,16 @@ Clicking it opens the agent list."  (cl-check-type dropped mixed)
 (defun herdr-core--header-line ()
   "Header-line string: as many agents as fit the window, then a \"+N\" marker."
   (let ((width (window-width)) (row "") (dropped 0))
+    ;; (var dropped :: number)
     (dolist (agent (herdr-core-list))
       (let ((seg (herdr-core--header-segment agent herdr-core--attached-address)))
+        ;; (var seg :: string)
         (cond
          ((string-empty-p row) (setq row seg))
          ;; Keep 4 columns free for the overflow marker.
          ((<= (+ (string-width row) 1 (string-width seg) 4) width)
           (setq row (concat row " " seg)))
-         (t (setq dropped (1+ dropped))))))
+         (t (setq dropped (herdr-core--increment-integer dropped))))))
     (if (> dropped 0)
         (concat row (herdr-core--header-overflow dropped))
       row)))
@@ -2044,6 +2062,7 @@ OBSERVE, watch only."  (cl-check-type agent mixed)
   (cl-check-type direction mixed)
 
   (let ((windows (list window)))
+    ;; (var windows :: (list mixed))
     (dotimes (_ (1- n))
       (push (split-window (car windows) nil direction) windows))
     (nreverse windows)))
@@ -2181,17 +2200,18 @@ Run from outside Emacs (a notification click) via emacsclient."
   (cl-check-type step mixed)
   (cl-check-type pred mixed)
 
-  (let* ((pool (if pred (seq-filter pred agents) agents))
+    (let* ((pool (if pred (seq-filter pred agents) agents))
          (n (length agents))
          (i (seq-position agents address (lambda (a addr) (equal (alist-get 'address a) addr)))))
     (cond
      ((null pool) nil)
      ((null i) (if (> step 0) (car pool) (car (last pool))))
      (t (let ((k 1) found)
+          ;; (var k :: number)
           (while (and (not found) (<= k n))
             (let ((a (nth (mod (+ i (* k step)) n) agents)))
               (when (or (null pred) (funcall pred a)) (setq found a)))
-            (setq k (1+ k)))
+            (setq k (herdr-core--increment-integer k)))
           found)))))
 
 ;; (herdr-core--cycle :: (function (mixed (or mixed nil) (or mixed nil)) mixed))
@@ -2318,7 +2338,8 @@ or an address typed in.  With prefix OBSERVE, watch only."
   (interactive
    (progn
      (herdr-core--fetch-agents-sync)
-     (let (candidates)
+       (let (candidates)
+         ;; (var candidates :: (or (list (cons string string)) nil))
        (maphash (lambda (addr r)
                   (push (cons (format "%s · %s · %s" addr (alist-get 'state r)
                                       (herdr-core--agent-display-name (herdr-core--agent r)))
@@ -2963,7 +2984,7 @@ arg FORCE it types even into a blocked agent (answering its dialog)."
         (n 2))
     (while (member name existing)
       (setq name (truncate-string-to-width (format "%s-%d" base n) 32)
-            n (1+ n)))
+            n (herdr-core--increment-integer n)))
     name))
 
 ;; (herdr-core--launched-address :: (function (mixed mixed) mixed))
@@ -4132,7 +4153,7 @@ With prefix REATTACH, replace an existing buffer with a fresh attach."
   "`herdr-core-control': the agent list beside a window that follows its cursor."
   :group 'herdr-core)
 
-;; (herdr-core-control-list-width :: mixed)
+;; (herdr-core-control-list-width :: number)
 (defcustom herdr-core-control-list-width 0.32
   "Width of the list in `herdr-core-control': a fraction of the frame, or columns."
   :type 'number
