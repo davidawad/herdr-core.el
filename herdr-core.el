@@ -1316,7 +1316,7 @@ Runs `herdr-core-status-change-functions' for each agent whose status changed." 
 (defun herdr-core--filter (_process output)
   "Apply each whole line of OUTPUT, keeping a partial line for later."  (cl-check-type output mixed)
 
-  ;; (var herdr-core--error-notified :: bool)
+  ;; (var herdr-core--error-notified :: (or bool nil))
 
   (if (not (string-search "\n" output))
       (push output herdr-core--pending-chunks)
@@ -1343,7 +1343,7 @@ Runs `herdr-core-status-change-functions' for each agent whose status changed." 
 (defun herdr-core--sentinel (process _event)
   "Start the stream again later when PROCESS ends and it is still wanted."  (cl-check-type process mixed)
 
-  ;; (var herdr-core--snapshot-seen :: bool)
+  ;; (var herdr-core--snapshot-seen :: (or bool nil))
   ;; (var herdr-core--reconnect-timer :: (or mixed nil))
 
   (when (and (eq process herdr-core--process) (not (process-live-p process)))
@@ -2003,12 +2003,11 @@ OBSERVE, watch only."  (cl-check-type agent mixed)
   (let* ((address (alist-get 'address agent))
          (action (or action (herdr-core--display-action (if observe 'observe 'attach))))
          (buf (herdr-core--find-attach-buffer address observe)))
-    (when (and buf reattach)
-      (let ((kill-buffer-query-functions nil))
-        (kill-buffer buf))
-      (setq buf nil))
-    (if buf
+    (if (and buf (not reattach))
         (progn (pop-to-buffer buf (or action '((display-buffer-same-window)))) buf)
+      (when buf
+        (let ((kill-buffer-query-functions nil))
+          (kill-buffer buf)))
       (herdr-core--create-attach-buffer address observe action))))
 
 ;; (herdr-core--buffer-kind :: (function (mixed) mixed))
@@ -2339,16 +2338,17 @@ or an address typed in.  With prefix OBSERVE, watch only."
    (progn
      (herdr-core--fetch-agents-sync)
        (let (candidates)
-         ;; (var candidates :: (or (list (cons string string)) nil))
+         ;; (var candidates :: mixed)
        (maphash (lambda (addr r)
                   (push (cons (format "%s · %s · %s" addr (alist-get 'state r)
                                       (herdr-core--agent-display-name (herdr-core--agent r)))
                               addr)
                         candidates))
                 herdr-core--terminals)
-       (setq candidates (sort candidates (lambda (a b) (string< (cdr a) (cdr b)))))
-       (let ((choice (herdr-core--completing-read "Attach to terminal: " candidates)))
-         (list (or (cdr (assoc choice candidates)) choice) current-prefix-arg)))))  (cl-check-type address mixed)
+       (let* ((sorted-candidates
+               (sort candidates (lambda (a b) (string< (cdr a) (cdr b)))))
+              (choice (herdr-core--completing-read "Attach to terminal: " sorted-candidates)))
+         (list (or (cdr (assoc choice sorted-candidates)) choice) current-prefix-arg)))))  (cl-check-type address mixed)
   (cl-check-type observe mixed)
 
   (when (string-empty-p address) (user-error "No terminal"))
@@ -3342,7 +3342,7 @@ looking at the agent's buffer, unless `herdr-core-notify-when-visible'."  (cl-ch
   "The group column: a group row shows its header from HEADERS (GROUP -> text)."  (cl-check-type headers mixed)
 
   (list :header (if (symbolp herdr-core-group-by)
-                    (capitalize (symbol-name herdr-core-group-by))
+                    (capitalize (format "%s" herdr-core-group-by))
                   "Group")
         :id :herdr-group
         :get herdr-core--group-get
@@ -3978,6 +3978,8 @@ With prefix REATTACH, replace an existing buffer with a fresh attach."
   "Move to the next blocked agent, wrapping around."
   (interactive)
   (let ((here (line-beginning-position)) first next)
+    ;; (var first :: (or int nil))
+    ;; (var next :: (or int nil))
     (save-excursion
       (goto-char (point-min))
       (while (not (eobp))
@@ -3986,8 +3988,8 @@ With prefix REATTACH, replace an existing buffer with a fresh attach."
           (unless first (setq first (point)))
           (when (and (not next) (> (point) here)) (setq next (point))))
         (forward-line 1)))
-    (if (or next first)
-        (goto-char (or next first))
+    (if-let* ((position (or next first)))
+        (goto-char position)
       (message "No blocked agent"))))
 
 ;;;###autoload
@@ -4283,7 +4285,7 @@ TAB goes into it.  The list is `herdr-core-agents'."
   (interactive)
   (delete-other-windows)
   (let* ((list-window (selected-window))
-         (width (if (floatp herdr-core-control-list-width)
+         (width (if (eq (type-of herdr-core-control-list-width) 'float)
                     (round (* herdr-core-control-list-width (frame-width)))
                   herdr-core-control-list-width))
          (follow (split-window list-window width 'right)))
