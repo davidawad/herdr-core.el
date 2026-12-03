@@ -525,6 +525,29 @@
         (with-temp-buffer (herdr-core-agents-mode)))
       (should-not bound))))
 
+(ert-deftest herdr-core-evil-skip-list-filters-an-otherwise-bound-key ()
+  "The configurable Evil skip list removes a key from the generated bindings."
+  (let ((herdr-core-agents-evil-skip-keys '("a")))
+    (should-not (assoc "a" (herdr-core--evil-keys)))
+    (should (eq (cdr (assoc "s" (herdr-core--evil-keys)))
+                #'herdr-core-agents-send)))
+  (let ((herdr-core-agents-evil-skip-keys
+         (append '("g" "G" "A" "R" "h" "j" "k" "l")
+                 (mapcar #'car (herdr-core--evil-keys)))))
+    (should-not (herdr-core--evil-keys))))
+
+(ert-deftest herdr-core-attach-in-window-returns-the-attached-buffer-result ()
+  "Attaching in a selected window returns the attach operation's result."
+  (let ((window (selected-window)) (results '(first-buffer second-buffer)))
+    (cl-letf (((symbol-function 'herdr-core--attach-agent)
+               (lambda (agent _observe _action observe)
+                 (should (eq agent 'agent))
+                 (should-not observe)
+                 (pop results))))
+      (should (eq (herdr-core-attach-in-window window 'agent) 'first-buffer))
+      (should (eq (herdr-core-attach-in-window window 'agent) 'second-buffer))
+      (should-not results))))
+
 (ert-deftest herdr-core-list-evil-keys-with-evil ()
   "With Evil on, RET and `a' in normal state are the list's commands; g and k stay Evil's."
   (skip-unless (require 'evil nil t))
@@ -2342,6 +2365,13 @@ it, wait on it, and see a pod machine's kind from `hc machine ls'."
                                                         right)))
       (should (eq (herdr-core--follow-window-live) right))
       (should (eq herdr-core--follow-window right)))))
+
+(ert-deftest herdr-core-follow-window-live-returns-nil-with-no-adjacent-window ()
+  "With no cached or right-hand window, the follow lookup returns nil."
+  (let ((herdr-core--follow-window nil))
+    (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) 'list-window))
+              ((symbol-function 'window-in-direction) (lambda (&rest _) nil)))
+      (should-not (herdr-core--follow-window-live)))))
 
 (ert-deftest herdr-core-agents-next-blocked-moves-next-wraps-and-reports-none ()
   "Blocked navigation goes forward, wraps to the first blocked row, or reports none."
