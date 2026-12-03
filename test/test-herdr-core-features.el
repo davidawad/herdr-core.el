@@ -235,6 +235,11 @@
       (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "juniper")))
         (herdr-core-agents-narrow-space))
       (should (equal (test-herdr-core--ids) '("quasar/t4" "job-p-a1/t1" "t1")))
+      ;; The other space produces a distinct narrowing result and message.
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "tidepool")))
+        (herdr-core-agents-narrow-space))
+      (should (equal (test-herdr-core--ids) '("orion/t2")))
+      (herdr-core-agents-widen)
       (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "local")))
         (herdr-core-agents-narrow-machine))
       (should (equal (test-herdr-core--ids) '("t1" "t3")))
@@ -242,6 +247,11 @@
         (herdr-core-agents-narrow-tab))
       (should (equal (test-herdr-core--ids) '("orion/t2")))
       (should (string-match-p "\\[filter: tab: ==tidepool-pm\\]" (buffer-string)))
+      (herdr-core-agents-widen)
+      ;; A different tab exercises the other rendered filter value.
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "job-b")))
+        (herdr-core-agents-narrow-tab))
+      (should (equal (test-herdr-core--ids) '("quasar/t4")))
       (herdr-core-agents-widen)
       (should (= (length (test-herdr-core--ids)) 5))
       (should (eq (keymap-lookup herdr-core-agents-mode-map "/ m") #'herdr-core-agents-narrow-machine))
