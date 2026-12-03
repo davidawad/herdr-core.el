@@ -16,8 +16,8 @@
   (when (string= (file-name-nondirectory file) "herdr-core.el")
     (let ((elsa-global-state (or state elsa-global-state)))
       ;; Correct builtin predicate declarations after dependency caches load.
-      (elsa-declare-defun boundp (symbol) (function (symbol) bool))
-      (elsa-declare-defun fboundp (symbol) (function (symbol) bool))
+      (elsa-declare-defun boundp (symbol) (function (symbol) (or t nil)))
+      (elsa-declare-defun fboundp (symbol) (function (symbol) (or t nil)))
       (elsa-declare-defun symbolp (object) (function (mixed) (is symbol)))
       (elsa-declare-defun consp (object) (function (mixed) (is cons)))
       (elsa-declare-defun listp (object) (function (mixed) (is list)))
@@ -25,6 +25,14 @@
       (elsa-declare-defun numberp (object) (function (mixed) (is number)))
       (elsa-declare-defun integerp (object) (function (mixed) (is int)))
       (elsa-declare-defun bufferp (object) (function (mixed) (is buffer)))
+      ;; Emacs's cache signatures omit sequence members, even though these
+      ;; functions accept ordinary lists and strings in every source call.
+      (elsa-declare-defun append (sequence &rest sequences)
+        (function ((or (list mixed) string vector bool-vector nil)
+                   &rest (or (list mixed) string vector bool-vector nil))
+                 (or (list mixed) string vector bool-vector nil)))
+      (elsa-declare-defun cl-plusp (number) (function (number) bool))
+      (elsa-declare-defun cl-minusp (number) (function (number) bool))
       (elsa-declare-defun herdr-core--agents-view (summary table)
         (function ((or string nil) mixed) mixed))
       (dolist (variable '(server-name ghostel--process

@@ -31,7 +31,7 @@ coverage: deps lint-deps
 	@grep -Eq 'Percent 100% \[Relevant: [0-9]+ Covered: [0-9]+ Missed: 0\]' coverage.txt || { cat coverage.txt; exit 1; }
 
 branch-coverage: deps
-	$(EMACS) -Q --batch $(LOAD_PATH) -L test -l lint/elisp-branch-coverage.el --eval '(dolist (fn '\''(cancel-timer delete-process force-mode-line-update herdr-core--stop-poll herdr-core--bind-evil-keys)) (add-to-list '\''testcover-1value-functions fn))' -f elisp-branch-coverage-batch --min 100 --src herdr-core.el --test test/test-herdr-core-features.el
+	$(EMACS) -Q --batch $(LOAD_PATH) -L test -l lint/elisp-branch-coverage.el --eval '(dolist (fn '\''(cancel-timer delete-process force-mode-line-update error signal user-error function make-mode-line-mouse-map herdr-core--stop-poll herdr-core--bind-evil-keys)) (add-to-list '\''testcover-1value-functions fn))' -f elisp-branch-coverage-batch --min 100 --src herdr-core.el --test test/test-herdr-core-features.el
 
 types: lint-deps
 	lint/elsa30 -L . -L lint/elsa-stubs -L $(VUI) -L $(VUISTACK_TABLE) herdr-core.el
