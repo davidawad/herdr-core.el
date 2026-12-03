@@ -20,6 +20,16 @@
 (add-to-list 'load-path (expand-file-name ".." test-herdr-core--dir))
 (require 'herdr-core)
 
+(defun test-herdr-core--suffix-key (suffix)
+  "Return SUFFIX's key across supported Transient representation versions."
+  (cond
+   ((eq (car-safe suffix) 'transient-suffix)
+    (plist-get (cdr suffix) :key))
+   ((and (fboundp 'eieio-object-p) (eieio-object-p suffix))
+    (eieio-oref suffix 'key))
+   ((fboundp 'transient-suffix-key) (transient-suffix-key suffix))
+   (t (plist-get (if (vectorp suffix) (aref suffix 2) (nth 2 suffix)) :key))))
+
 ;; cl-letf on a primitive (completing-read) needs a native trampoline; an Emacs whose
 ;; libgccjit cannot link (ld: library 'emutls_w' not found) fails there, so use none.
 (setq native-comp-enable-subr-trampolines nil)
@@ -623,7 +633,7 @@ notifies; a dropped stream restarts."
   "The transient menu: the repeat key first, then every command once."
   (let ((herdr-core--menu-repeat-key "C-9")
         (herdr-core-menu-repeat-command #'herdr-core-agents))
-    (let ((keys (mapcar (lambda (s) (plist-get (if (vectorp s) (aref s 2) (nth 2 s)) :key))
+    (let ((keys (mapcar (lambda (s) (test-herdr-core--suffix-key s))
                         (herdr-core--menu-children nil))))
       (should (equal (car keys) "C-9"))
       (dolist (k '("l" "o" "s" "a" "w" "v" "n" "b" "r" "R" "m"))

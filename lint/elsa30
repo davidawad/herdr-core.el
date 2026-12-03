@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# elsa30: run Elsa under Emacs 30 in a container (dot-j74ah).
+# Elsa 20250717 on Emacs 31.1 stalls in dependency analysis; Emacs 30.1
+# works with elisp-elsa-compat.el (lexical-binding fix, worker cap). Run from the repo root:
+#   elsa30 [-L DIR]... FILE...
+# Exit status is Elsa's (-with-exit): 0 = no errors.
+# Elsa is installed once per repo into .deps/elpa30 (gitignore .deps/).
+# Each run uses 2 CPUs and at most 4 GB (Elsa starts one worker Emacs per
+# visible CPU). Do not raise the limit: an analysis that needs more is a
+# runaway, not a big repo.
+set -euo pipefail
+image=${ELSA30_IMAGE:-elsa-emacs30:local}
+# Native-arch image (Debian trixie ships Emacs 30.1 for amd64 and arm64).
+# Public Emacs 30 images (silex/emacs) are amd64-only and run under qemu on
+# arm64 hosts: many times slower and several GB larger per Elsa worker.
+dk() { if docker info >/dev/null 2>&1; then docker "$@"; else sg docker -c "$(printf '%q ' docker "$@")"; fi; }
+if [ "$image" = elsa-emacs30:local ] && ! dk image inspect "$image" >/dev/null 2>&1; then
+  printf 'FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y --no-install-recommends emacs-nox ca-certificates git && rm -rf /var/lib/apt/lists/*\n' \
+    | dk build -q -t "$image" - >/dev/null
+fi
+root=$PWD
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ncpu=$(nproc --all)
+a=$(( RANDOM % ncpu )); b=$(( (a + 1) % ncpu ))
+elpa=$root/.deps/elpa30
+setup='(progn (setq default-directory "'"$root/"'") (setq package-user-dir "'"$elpa"'" ansi-inhibit-ansi t) (require (quote package)) (add-to-list (quote package-archives) (quote ("melpa" . "https://melpa.org/packages/"))) (package-initialize) (unless (package-installed-p (quote elsa)) (package-refresh-contents) (package-install (quote elsa))))'
+loadpath=(); files=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    -L) loadpath+=(-L "$(cd "$2" && pwd)"); shift 2 ;;
+    *) files+=("$1"); shift ;;
+  esac
+done
+docker_cmd=(docker run --rm -i --cpuset-cpus "$a,$b" --memory 4g
+  -u "$(id -u):$(id -g)" -e HOME=/tmp -e ELSA_WORKERS="${ELSA_WORKERS:-2}" -v "$root:$root" -v "$here:$here:ro" -w "$root"
+  "$image" emacs -Q --batch --eval "$setup" "${loadpath[@]}" -l elsa -l "$here/elisp-elsa-compat.el" -f elsa-run -with-exit "${files[@]}")
+dk "${docker_cmd[@]:1}"

@@ -1,2 +1,7 @@
 *.elc
 /.deps/
+/.elsa/
+coverage.*
+/coverage/
+*.coverage
+coverage.txt
