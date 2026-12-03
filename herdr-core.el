@@ -1561,7 +1561,7 @@ briefly for its snapshot), else from `hc ls'."
                             (if (zerop code)
                                 (herdr-core--set-machines
                                  (alist-get 'machines (herdr-core--parse (string-trim out))))
-                              (setq herdr-core--machines (if (eq was 'pending) nil was)))))
+                              (setq herdr-core--machines was))))
         (error (setq herdr-core--machines nil))))))
 
 ;; (herdr-core-machine-kind :: (function (mixed mixed) mixed))

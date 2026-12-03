@@ -125,6 +125,8 @@
       (should (equal (car (test-herdr-core--addresses)) "orion/t2")))
     (should (equal (herdr-core-machine-kind "local" nil) "local"))
     (should (equal (herdr-core-machine-kind "job-p-a1" nil) "pod"))
+    ;; `string-match-p' returns the match position; make that value vary too.
+    (should (equal (herdr-core-machine-kind "some-long-host-a1" nil) "pod"))
     (should (equal (herdr-core-machine-kind "fly" '((via . t))) "command"))
     (should (equal (herdr-core-machine-kind "orion" '((via))) "ssh"))
     (test-herdr-core--with-machines
@@ -135,7 +137,11 @@
                        '("local" "ssh" "ssh" "pod" "command")))
         (should (equal (alist-get 'state (car (last machines))) "connecting"))
         (should (equal (mapcar (lambda (a) (alist-get 'address a)) (alist-get 'agents (nth 1 machines)))
-                       '("orion/t2")))))
+                       '("orion/t2"))))
+      (let ((herdr-core-hidden-machines '("orion")))
+        (should-not (member "orion"
+                            (mapcar (lambda (machine) (alist-get 'name machine))
+                                    (herdr-core-machines))))))
     (let ((herdr-core-machine-kind-function (lambda (name _r) (if (equal name "orion") "lab" "x"))))
       (should (equal (herdr-core--machine-kind-of "orion") "lab")))))
 
