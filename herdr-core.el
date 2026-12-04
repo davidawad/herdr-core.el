@@ -3025,11 +3025,16 @@ arg FORCE it types even into a blocked agent (answering its dialog)."
                                        (if (listp v) (copy-sequence v) (list v))))))
             herdr-core-launcher-args)))
 
+;; (herdr-core--launcher-arg-machine-aware-p :: (function (mixed) mixed))
+(defun herdr-core--launcher-arg-machine-aware-p (arg)
+  "Return whether launcher ARG places the target machine."
+  (cl-check-type arg mixed)
+  (or (functionp arg) (and (stringp arg) (string-match-p "%m" arg))))
+
 ;; (herdr-core--launcher-machine-aware-p :: (function () mixed))
 (defun herdr-core--launcher-machine-aware-p ()
   "Non-nil when `herdr-core-launcher-args' place the machine."
-  (seq-some (lambda (a) (or (functionp a) (and (stringp a) (string-match-p "%m" a))))
-            herdr-core-launcher-args))
+  (seq-some #'herdr-core--launcher-arg-machine-aware-p herdr-core-launcher-args))
 
 ;; (herdr-core-launch-command :: (function (mixed mixed) mixed))
 (defun herdr-core-launch-command (spec callback)
@@ -3787,6 +3792,22 @@ the window configuration is restored around it."  (cl-check-type vnode mixed)
                                        herdr-core-list-columns))
           (list (cons "changed" (herdr-core--helper-index 'changed)))))
 
+;; (herdr-core--sort-result :: (function (mixed mixed mixed mixed mixed mixed) mixed))
+(defun herdr-core--sort-result (index multi choice current sorts next)
+  "Return the sort value for INDEX, MULTI, CHOICE, CURRENT, SORTS and NEXT."
+  (cl-check-type index mixed)
+  (cl-check-type multi mixed)
+  (cl-check-type choice mixed)
+  (cl-check-type current mixed)
+  (cl-check-type sorts mixed)
+  (cl-check-type next mixed)
+  (cond ((null index) (herdr-core--default-sort))
+        ((not multi) (list next))
+        ((null current) (append sorts (list next)))
+        ((eq (cdr current) (equal choice "changed"))
+         (mapcar (lambda (s) (if (eq s current) next s)) sorts))
+        (t (remq current sorts))))
+
 ;; (herdr-core-agents-sort :: (function ((or mixed nil)) mixed))
 (defun herdr-core-agents-sort (&optional multi)
   "Pick a column to sort by; picking the current one reverses the order.
@@ -3808,12 +3829,7 @@ a third time: drop it).  The table's state keeps the sort across updates."
                                         (equal choice "changed"))))))
     (herdr-core--table-put
      :page 0
-     :sort (cond ((null index) (herdr-core--default-sort))
-                 ((not multi) (list next))
-                 ((null current) (append sorts (list next)))
-                 ((eq (cdr current) (equal choice "changed"))
-                  (mapcar (lambda (s) (if (eq s current) next s)) sorts))
-                 (t (remq current sorts))))
+     :sort (herdr-core--sort-result index multi choice current sorts next))
     (herdr-core--agents-redraw)))
 
 ;; (herdr-core--read-group-by :: (function () (or symbol nil)))
@@ -4217,15 +4233,15 @@ Holding a motion key changes it once, where it stops."
   (cl-check-type agent mixed)
 
   (save-selected-window
-    (pcase herdr-core-control-follow
-      ('read
-       (let (address)
-         (setq address (alist-get 'address agent))
-         (herdr-core--read address t)
-         (set-window-buffer window (or (herdr-core--find-read-buffer address)
-                                       (get-buffer-create
-                                        (herdr-core-buffer-name address "read"))))))
-      (mode (herdr-core-attach-in-window window agent (eq mode 'observe))))))
+    (if (eq herdr-core-control-follow (1value 'read))
+        (let (address)
+          (setq address (alist-get 'address agent))
+          (herdr-core--read address t)
+          (set-window-buffer window (or (herdr-core--find-read-buffer address)
+                                        (get-buffer-create
+                                         (herdr-core-buffer-name address "read")))))
+      (herdr-core-attach-in-window
+       window agent (eq herdr-core-control-follow 'observe)))))
 
 ;; (herdr-core--follow-update-now :: (function ((or mixed nil)) mixed))
 (defun herdr-core--follow-update-now (force)
@@ -4304,7 +4320,7 @@ TAB goes into it.  The list is `herdr-core-agents'."
                   herdr-core-control-list-width))
     (setq follow (split-window list-window width 'right))
     (herdr-core-agents)
-    (set-window-buffer list-window (get-buffer herdr-core--agents-buffer-name))
+    (1value (set-window-buffer list-window (get-buffer herdr-core--agents-buffer-name)))
     (select-window list-window)
     (with-current-buffer herdr-core--agents-buffer-name
       (setq herdr-core--follow-window follow herdr-core--follow-address nil)

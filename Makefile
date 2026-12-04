@@ -27,7 +27,7 @@ test: deps
 	$(EMACS) -Q --batch $(LOAD_PATH) -L test -l test/test-herdr-core-features.el -f ert-run-tests-batch-and-exit
 
 coverage: deps lint-deps
-	$(EMACS) -Q --batch $(LOAD_PATH) -L test --eval '(progn (setq package-user-dir ".deps/elpa") (require '\''package) (package-initialize) (require '\''undercover) (setq undercover-force-coverage t) (undercover "herdr-core.el" (:report-format '\''text) (:report-file "coverage.txt") (:send-report nil)) (add-hook '\''kill-emacs-hook (lambda () (let ((undercover--report-file-path "coverage/lcov.info") (undercover--merge-report nil)) (undercover-report '\''lcov))) t))' -l test/test-herdr-core-features.el -f ert-run-tests-batch-and-exit
+	$(EMACS) -Q --batch $(LOAD_PATH) -L test --eval '(progn (setq package-user-dir "$(abspath .deps/elpa)") (require '\''package) (package-initialize) (require '\''undercover) (setq undercover-force-coverage t) (undercover "herdr-core.el" (:report-format '\''text) (:report-file "coverage.txt") (:send-report nil)) (add-hook '\''kill-emacs-hook (lambda () (let ((undercover--report-file-path "coverage/lcov.info") (undercover--merge-report nil)) (undercover-report '\''lcov))) t))' -l test/test-herdr-core-features.el -f ert-run-tests-batch-and-exit
 	@grep -Eq 'Percent 100% \[Relevant: [0-9]+ Covered: [0-9]+ Missed: 0\]' coverage.txt || { cat coverage.txt; exit 1; }
 
 branch-coverage: deps
@@ -43,7 +43,7 @@ contracts:
 check-all: coverage branch-coverage types contracts
 
 lint-deps:
-	$(EMACS) -Q --batch --eval '(progn (setq package-user-dir ".deps/elpa" package-quickstart nil) (require '\''package) (add-to-list '\''package-archives '\''("melpa" . "https://melpa.org/packages/")) (package-initialize) (unless (package-installed-p '\''undercover) (package-refresh-contents) (package-install '\''undercover)))'
+	$(EMACS) -Q --batch --eval '(progn (setq package-user-dir "$(abspath .deps/elpa)" package-quickstart nil) (require '\''package) (add-to-list '\''package-archives '\''("melpa" . "https://melpa.org/packages/")) (package-initialize) (unless (package-installed-p '\''undercover) (package-refresh-contents) (package-install '\''undercover)))'
 
 compile: deps
 	$(EMACS) -Q --batch $(LOAD_PATH) --eval '(setq byte-compile-error-on-warn t byte-compile-docstring-max-column 100)' -f batch-byte-compile herdr-core.el
