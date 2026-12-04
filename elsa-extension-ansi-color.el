@@ -30,5 +30,18 @@
 
 (advice-add 'elsa--read-form :around #'elsa-extension-ansi-color--read-form)
 
+(defun elsa-extension-ansi-color--analyse-form (original form scope state)
+  "Allow Elsa to analyse bool-vector literals in FORM."
+  (if (elsa-form-bool-vector-p form)
+      (progn
+        (oset form reachable (elsa-state-get-reachability state))
+        (--each elsa-checks
+          (when (elsa-check-should-run it form scope state)
+            (elsa-check-check it form scope state))))
+    (funcall original form scope state)))
+
+(advice-add 'elsa--analyse-form :around
+            #'elsa-extension-ansi-color--analyse-form)
+
 (provide 'elsa-extension-ansi-color)
 ;;; elsa-extension-ansi-color.el ends here

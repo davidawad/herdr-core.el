@@ -2814,6 +2814,8 @@ it, wait on it, and see a pod machine's kind from `hc machine ls'."
                    '((3 . t))))
     (should (equal (herdr-core--sort-result 3 t "changed" nil '((2 . nil)) next)
                    '((2 . nil) (3 . t))))
+    (should (equal (herdr-core--sort-result 3 t "changed" nil nil reverse-next)
+                   '((3 . nil))))
     (should (equal (herdr-core--sort-result 3 t "changed" current
                                            (list current '(2 . nil)) reverse-next)
                    '((3 . nil) (2 . nil))))
@@ -2823,7 +2825,10 @@ it, wait on it, and see a pod machine's kind from `hc machine ls'."
                      '((2 . nil) (4 . t)))))
     (let* ((sorts '((3 . nil)))
            (current (car sorts)))
-      (should-not (herdr-core--sort-result 3 t "changed" current sorts next)))))
+      (should-not (herdr-core--sort-result 3 t "changed" current sorts next))
+      (should (equal (herdr-core--sort-result 3 t "other" '(4 . t)
+                                              sorts next)
+                     sorts)))))
 
 (provide 'test-herdr-core-features)
 ;;; test-herdr-core-features.el ends here

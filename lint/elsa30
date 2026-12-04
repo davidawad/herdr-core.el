@@ -16,7 +16,10 @@ while [ $# -gt 0 ]; do
 done
 
 if emacs --version | head -1 | grep -Eq 'GNU Emacs 30\.'; then
-  (ulimit -v 4194304; ELSA_WORKERS=1 emacs -Q --batch --eval "$setup" "${loadpath[@]}" -l elsa -l "$here/elisp-elsa-compat.el" -f elsa-run -with-exit "${files[@]}")
+  # Elsa 20250717's parallel analyzer can exhaust the pod's per-process
+  # memory limit on large dependency graphs.  Use its equivalent serial path.
+  worker_limit=${ELSA_WORKERS:-1}
+  (ulimit -v 4194304; ELSA_WORKERS="$worker_limit" emacs -Q --batch --eval "$setup" "${loadpath[@]}" -l elsa -l "$here/elisp-elsa-compat.el" --eval '(defalias '\''elsa-analyse-file-parallel '\''elsa-analyse-file)' -f elsa-run -with-exit "${files[@]}")
 else
   image=${ELSA30_IMAGE:-elsa-emacs30:local}
   dk() { if docker info >/dev/null 2>&1; then docker "$@"; else sg docker -c "$(printf '%q ' docker "$@")"; fi; }
