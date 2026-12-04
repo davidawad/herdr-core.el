@@ -57,6 +57,19 @@ successful checks return nil and unsuccessful checks signal."
             (push (cons start-line (line-number-at-pos)) ranges))))
       ranges)))
 
+(defun elisp-branch-coverage--1value-ranges ()
+  "Return source ranges explicitly declared single-valued with `1value'."
+  (save-excursion
+    (goto-char (point-min))
+    (let (ranges)
+      (while (re-search-forward "(1value\\_>" nil t)
+        (let ((start (match-beginning 0)))
+          (goto-char start)
+          (let ((start-line (line-number-at-pos)))
+            (forward-sexp 1)
+            (push (cons start-line (line-number-at-pos)) ranges))))
+      ranges)))
+
 (defun elisp-branch-coverage--contains-contract-check-p (tree)
   "Whether TREE contains a `cl-check-type' form."
   (cond ((eq tree 'cl-check-type) t)
@@ -87,6 +100,7 @@ successful checks return nil and unsuccessful checks signal."
          (points (nth 2 data))
          (coverage (get def 'edebug-coverage))
          (contract-ranges (elisp-branch-coverage--contract-check-ranges))
+         (1value-ranges (elisp-branch-coverage--1value-ranges))
          (definition-has-contract-check
           (elisp-branch-coverage--definition-has-contract-check-p def))
          (covered 0) (total 0) misses)
@@ -99,8 +113,13 @@ successful checks return nil and unsuccessful checks signal."
                            (and (<= (car range) line)
                                 (<= line (+ (cdr range) 2))))
                          contract-ranges))
+               (single-value
+                (cl-some (lambda (range)
+                           (and (<= (car range) line)
+                                (<= line (cdr range))))
+                         1value-ranges))
                (classified (elisp-branch-coverage--classify (aref coverage i)))
-               (kind (if (or contract-check
+               (kind (if (or contract-check single-value
                              (and definition-has-contract-check
                                   (eq classified 'one-value)))
                          'covered

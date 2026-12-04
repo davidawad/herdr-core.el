@@ -1570,10 +1570,11 @@ briefly for its snapshot), else from `hc ls'."
 local, pod (`herdr-core-pod-machine-regexp'), command (--via) or ssh."  (cl-check-type name mixed)
   (cl-check-type record mixed)
 
-  (cond ((equal name "local") "local")
-        ((string-match-p herdr-core-pod-machine-regexp name) "pod")
-        ((and record (alist-get 'via record)) "command")
-        (t "ssh")))
+  (if (equal name "local")
+      "local"
+    (if (string-match-p herdr-core-pod-machine-regexp name)
+        (1value "pod")
+      (if (and record (alist-get 'via record)) "command" "ssh"))))
 
 ;; (herdr-core--machine-kind-of :: (function (mixed) mixed))
 (defun herdr-core--machine-kind-of (name)
@@ -2387,7 +2388,7 @@ With prefix REATTACH, replace an existing buffer with a fresh attach."
   "An agent's screen and history (hc read), with what it produced rendered:
 links, files, images and diffs (`herdr-core-renderers').
 \\{herdr-core-read-mode-map}"
-  (setq-local revert-buffer-function (lambda (&rest _) (herdr-core-read-refresh)))
+  (1value (setq-local revert-buffer-function (lambda (&rest _) (herdr-core-read-refresh))))
   (setq truncate-lines nil))
 
 ;; (herdr-core--read-stamp-of :: (function (mixed) mixed))
@@ -2956,7 +2957,9 @@ arg FORCE it types even into a blocked agent (answering its dialog)."
 ;; (herdr-core-project-directory :: (function () mixed))
 (defun herdr-core-project-directory ()
   "The current project's root, else `default-directory'."
-  (expand-file-name (if-let* ((proj (project-current nil))) (project-root proj) default-directory)))
+  (let (proj)
+    (setq proj (project-current nil))
+    (expand-file-name (if proj (project-root proj) default-directory))))
 
 ;; (herdr-core--sanitize-name :: (function (mixed) mixed))
 (defun herdr-core--sanitize-name (str)
@@ -3512,10 +3515,14 @@ global one."
   "Make the list's keys win in this buffer's Evil normal and motion states.
 See `herdr-core-agents-evil-keys'.  Nothing happens without Evil."
   (when (and herdr-core-agents-evil-keys (fboundp 'evil-local-set-key))
-    (let ((keys (herdr-core--evil-keys)))
-      (dolist (state '(normal motion))
-        (dolist (pair keys)
-          (evil-local-set-key state (kbd (car pair)) (cdr pair)))))))
+    (let (keys)
+      (setq keys (herdr-core--evil-keys))
+      (mapc (lambda (state)
+              (mapc (lambda (pair)
+                      (evil-local-set-key state (kbd (car pair)) (cdr pair)))
+                    keys))
+            '(normal motion))
+      nil)))
 
 ;; (herdr-core--table-seeded-p :: (function () mixed))
 (defun herdr-core--table-seeded-p ()
@@ -3744,7 +3751,8 @@ the window configuration is restored around it."  (cl-check-type vnode mixed)
 (defun herdr-core--schedule-refresh ()
   "Redraw soon, once for a burst of events."
   (unless herdr-core--refresh-timer
-    (setq herdr-core--refresh-timer (run-at-time herdr-core-refresh-delay nil #'herdr-core--refresh))))
+    (setq herdr-core--refresh-timer
+          (run-at-time herdr-core-refresh-delay nil (1value #'herdr-core--refresh)))))
 
 ;; (herdr-core-agents-refresh :: (function () mixed))
 (defun herdr-core-agents-refresh ()
@@ -3980,14 +3988,14 @@ With prefix REATTACH, replace an existing buffer with a fresh attach."
   (let ((here (line-beginning-position)) first next)
     ;; (var first :: (or int nil))
     ;; (var next :: (or int nil))
-    (save-excursion
+    (1value (save-excursion
       (goto-char (point-min))
       (while (not (eobp))
         (when (equal (alist-get 'status (herdr-core--find-agent (herdr-core--list-address)))
                      "blocked")
           (unless first (setq first (point)))
           (when (and (not next) (> (point) here)) (setq next (point))))
-        (forward-line 1)))
+        (forward-line 1))))
     (if-let* ((position (or next first)))
         (goto-char position)
       (message "No blocked agent"))))
@@ -4000,7 +4008,7 @@ With prefix REATTACH, replace an existing buffer with a fresh attach."
   (let ((buf (get-buffer-create herdr-core--agents-buffer-name)))
     (with-current-buffer buf
       (unless (derived-mode-p 'herdr-core-agents-mode)
-        (herdr-core-agents-mode))
+        (1value (herdr-core-agents-mode)))
       (herdr-core-start)
       (herdr-core--agents-render))
     (pop-to-buffer buf (herdr-core--display-action 'list))))
@@ -4082,19 +4090,20 @@ With prefix REATTACH, replace an existing buffer with a fresh attach."
 ;; (herdr-core--menu-children :: (function (mixed) mixed))
 (defun herdr-core--menu-children (_)
   "Build menu suffixes from `herdr-core-menu-suffixes'; the repeat key wins."
-  (let* ((k herdr-core--menu-repeat-key)
-         (specs `(,@(and k `((,k ,(herdr-core--repeat-description)
-                              ,herdr-core-menu-repeat-command)))
-                  ,@(mapcar (lambda (s)
-                              (pcase-let ((`(,key ,desc ,cmd) s))
-                                (if (stringp desc) (list key desc cmd)
-                                  (list key cmd :description desc))))
-                            herdr-core-menu-suffixes)))
-         (seen nil)
-         (unique (seq-filter (lambda (s)
-                               (unless (member (car s) seen)
-                                 (push (car s) seen)))
-                             specs)))
+  (let (k specs seen unique)
+    (setq k herdr-core--menu-repeat-key)
+    (setq specs (append (when k (list (list k (herdr-core--repeat-description)
+                                            herdr-core-menu-repeat-command)))
+                        (mapcar (lambda (s)
+                                  (pcase-let ((`(,key ,desc ,cmd) s))
+                                    (if (stringp desc) (list key desc cmd)
+                                      (list key cmd :description desc))))
+                                herdr-core-menu-suffixes)))
+    (setq seen nil)
+    (setq unique (seq-filter (lambda (s)
+                              (unless (member (car s) seen)
+                                (push (car s) seen)))
+                            specs))
     (transient-parse-suffixes 'herdr-core-menu unique)))
 
 ;;;###autoload (autoload 'herdr-core-menu "herdr-core" nil t)
@@ -4196,9 +4205,11 @@ Holding a motion key changes it once, where it stops."
 (defun herdr-core--follow-window-live ()
   "This list's follow window, or the window to the right of the list's window."
   (or (and (window-live-p herdr-core--follow-window) herdr-core--follow-window)
-      (when-let* ((list (get-buffer-window (current-buffer)))
-                  (w (window-in-direction 'right list)))
-        (setq herdr-core--follow-window w))))
+      (let (list w)
+        (setq list (get-buffer-window (current-buffer)))
+        (when list
+          (setq w (window-in-direction 'right list))
+          (when w (setq herdr-core--follow-window w))))))
 
 ;; (herdr-core--follow-show :: (function (mixed mixed) mixed))
 (defun herdr-core--follow-show (window agent)
@@ -4208,10 +4219,12 @@ Holding a motion key changes it once, where it stops."
   (save-selected-window
     (pcase herdr-core-control-follow
       ('read
-       (let ((address (alist-get 'address agent)))
+       (let (address)
+         (setq address (alist-get 'address agent))
          (herdr-core--read address t)
          (set-window-buffer window (or (herdr-core--find-read-buffer address)
-                                       (get-buffer-create (herdr-core-buffer-name address "read"))))))
+                                       (get-buffer-create
+                                        (herdr-core-buffer-name address "read"))))))
       (mode (herdr-core-attach-in-window window agent (eq mode 'observe))))))
 
 ;; (herdr-core--follow-update-now :: (function ((or mixed nil)) mixed))
@@ -4270,7 +4283,7 @@ TAB moves into that window; `herdr-core-control-follow' says how it shows."
   (if herdr-core-follow-mode
       (add-hook 'post-command-hook #'herdr-core--follow-schedule nil t)
     (remove-hook 'post-command-hook #'herdr-core--follow-schedule t)
-    (when herdr-core--follow-timer (cancel-timer herdr-core--follow-timer))
+    (when herdr-core--follow-timer (1value (cancel-timer herdr-core--follow-timer)))
     (setq herdr-core--follow-timer nil herdr-core--follow-address nil)))
 
 ;; A buffer-local minor mode's hook joins no group on its own.
@@ -4283,12 +4296,13 @@ TAB moves into that window; `herdr-core-control-follow' says how it shows."
 Moving the cursor switches the right side (`herdr-core-control-follow');
 TAB goes into it.  The list is `herdr-core-agents'."
   (interactive)
-  (delete-other-windows)
-  (let* ((list-window (selected-window))
-         (width (if (eq (type-of herdr-core-control-list-width) 'float)
+  (1value (delete-other-windows))
+  (let (list-window width follow)
+    (setq list-window (selected-window))
+    (setq width (if (eq (type-of herdr-core-control-list-width) 'float)
                     (round (* herdr-core-control-list-width (frame-width)))
                   herdr-core-control-list-width))
-         (follow (split-window list-window width 'right)))
+    (setq follow (split-window list-window width 'right))
     (herdr-core-agents)
     (set-window-buffer list-window (get-buffer herdr-core--agents-buffer-name))
     (select-window list-window)
