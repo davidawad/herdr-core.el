@@ -1,12 +1,27 @@
 #!/usr/bin/env bash
-# elsa30: run Elsa under Emacs 30 (dot-j74ah).
-# Native Emacs 30 is preferred; Docker remains the fallback on other hosts.
-# Run from the repo root: elsa30 [-L DIR]... FILE...
+# elsa30: run Elsa under Emacs 30: natively when the host emacs is 30.x (agent pods), else in a container (dot-j74ah).
+# Elsa 20250717 on Emacs 31.1 stalls in dependency analysis; Emacs 30.1
+# works with elisp-elsa-compat.el (lexical-binding fix, worker cap). Run from the repo root:
+#   elsa30 [-L DIR]... FILE...
+# Exit status is Elsa's (-with-exit): 0 = no errors; 3 = an Elsa worker died (the compat shim prints
+# ELSA_WORKER_DIED with the dependency and the cause). For per-file ELSA_ERRORS counts that survive a dependency
+# Elsa cannot analyse, run elsa-files (same arguments) instead (dot-dkb1c).
+# Elsa is installed once per repo into .deps/elpa30 (gitignore .deps/).
+# Each run uses 2 CPUs and at most 4 GB (Elsa starts one worker Emacs per
+# visible CPU). Do not raise the limit: an analysis that needs more is a
+# runaway, not a big repo.
 set -euo pipefail
+image=${ELSA30_IMAGE:-elsa-emacs30:local}
+# Native-arch image (Debian trixie ships Emacs 30.1 for amd64 and arm64).
+# Public Emacs 30 images (silex/emacs) are amd64-only and run under qemu on
+# arm64 hosts: many times slower and several GB larger per Elsa worker.
+dk() { if docker info >/dev/null 2>&1; then docker "$@"; else sg docker -c "$(printf '%q ' docker "$@")"; fi; }
 root=$PWD
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ncpu=$(nproc --all)
+a=$(( RANDOM % ncpu )); b=$(( (a + 1) % ncpu ))
 elpa=$root/.deps/elpa30
-setup='(progn (setq default-directory "'"$root/"'" package-user-dir "'"$elpa"'" ansi-inhibit-ansi t) (require (quote package)) (add-to-list (quote package-archives) (quote ("melpa" . "https://melpa.org/packages/"))) (package-initialize) (unless (package-installed-p (quote elsa)) (package-refresh-contents) (package-install (quote elsa))))'
+setup='(progn (setq default-directory "'"$root/"'") (setq package-user-dir "'"$elpa"'" ansi-inhibit-ansi t) (require (quote package)) (add-to-list (quote package-archives) (quote ("melpa" . "https://melpa.org/packages/"))) (package-initialize) (unless (package-installed-p (quote elsa)) (package-refresh-contents) (package-install (quote elsa))))'
 loadpath=(); files=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -14,23 +29,19 @@ while [ $# -gt 0 ]; do
     *) files+=("$1"); shift ;;
   esac
 done
-
-if emacs --version | head -1 | grep -Eq 'GNU Emacs 30\.'; then
-  # Elsa 20250717's parallel analyzer can exhaust the pod's per-process
-  # memory limit on large dependency graphs.  Use its equivalent serial path.
-  worker_limit=${ELSA_WORKERS:-1}
-  (ulimit -v 4194304; ELSA_WORKERS="$worker_limit" emacs -Q --batch --eval "$setup" "${loadpath[@]}" -l elsa -l "$here/elisp-elsa-compat.el" --eval '(defalias '\''elsa-analyse-file-parallel '\''elsa-analyse-file)' -f elsa-run -with-exit "${files[@]}")
-else
-  image=${ELSA30_IMAGE:-elsa-emacs30:local}
-  dk() { if docker info >/dev/null 2>&1; then docker "$@"; else sg docker -c "$(printf '%q ' docker "$@")"; fi; }
-  if [ "$image" = elsa-emacs30:local ] && ! dk image inspect "$image" >/dev/null 2>&1; then
-    printf 'FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y --no-install-recommends emacs-nox ca-certificates git && rm -rf /var/lib/apt/lists/*\n' \
-      | dk build -q -t "$image" - >/dev/null
-  fi
-  ncpu=$(nproc --all)
-  a=$(( RANDOM % ncpu )); b=$(( (a + 1) % ncpu ))
-  docker_cmd=(docker run --rm -i --cpuset-cpus "$a,$b" --memory 4g
-    -u "$(id -u):$(id -g)" -e HOME=/tmp -e ELSA_WORKERS="${ELSA_WORKERS:-1}" -v "$root:$root" -v "$here:$here:ro" -w "$root"
-    "$image" emacs -Q --batch --eval "$setup" "${loadpath[@]}" -l elsa -l "$here/elisp-elsa-compat.el" -f elsa-run -with-exit "${files[@]}")
-  dk "${docker_cmd[@]:1}"
+# A host whose own emacs is 30.x (agent pods ship Emacs 30.1, no docker) runs Elsa natively.
+if [ -z "${ELSA30_FORCE_DOCKER:-}" ] && emacs --version 2>/dev/null | head -1 | grep -q '^GNU Emacs 30\.'; then
+  # Same 4 GB ceiling as the container path, per process, so a runaway kills
+  # this analysis rather than the whole pod (pods were OOM-killed at 20Gi).
+  ulimit -v $(( ${ELSA30_MEM_GB:-4} * 1024 * 1024 ))
+  ELSA_WORKERS="${ELSA_WORKERS:-2}" HOME="${HOME:-/tmp}" exec emacs -Q --batch --eval "$setup" "${loadpath[@]}" \
+    -l elsa -l "$here/elisp-elsa-compat.el" -f elsa-run -with-exit "${files[@]}"
 fi
+if [ "$image" = elsa-emacs30:local ] && ! dk image inspect "$image" >/dev/null 2>&1; then
+  printf 'FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y --no-install-recommends emacs-nox ca-certificates git && rm -rf /var/lib/apt/lists/*\n' \
+    | dk build -q -t "$image" - >/dev/null
+fi
+docker_cmd=(docker run --rm -i --cpuset-cpus "$a,$b" --memory 4g
+  -u "$(id -u):$(id -g)" -e HOME=/tmp -e ELSA_WORKERS="${ELSA_WORKERS:-2}" -v "$root:$root" -v "$here:$here:ro" -w "$root"
+  "$image" emacs -Q --batch --eval "$setup" "${loadpath[@]}" -l elsa -l "$here/elisp-elsa-compat.el" -f elsa-run -with-exit "${files[@]}")
+dk "${docker_cmd[@]:1}"
