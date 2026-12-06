@@ -3137,6 +3137,277 @@ it, wait on it, and see a pod machine's kind from `hc machine ls'."
           (should (equal (nth 2 (nth 4 calls)) '("-c" "b"))))
       (mapc #'kill-buffer bufs))))
 
+(ert-deftest herdr-core-header-label-truncates-each-name-to-the-width ()
+  "Without a tab the display name shows, cut to `herdr-core-header-label-width'."
+  (let ((herdr-core-name-function (lambda (a) (alist-get 'address a))))
+    (let ((herdr-core-header-label-width 3))
+      (should (string-suffix-p "ab… " (herdr-core-header-label '((address . "abcdef") (status . "idle"))))))
+    (let ((herdr-core-header-label-width 4))
+      (should (string-suffix-p "xyz… " (herdr-core-header-label '((address . "xyzuvw") (status . "idle"))))))))
+
+(defun test-herdr-core--click (window)
+  "A header-line mouse-1 click event in WINDOW."
+  (list 'mouse-1 (list window 'header-line '(0 . 0) 0)))
+
+(ert-deftest herdr-core-header-clicks-select-the-clicked-window ()
+  "Each header click selects its own window, then attaches or lists."
+  (save-window-excursion
+    (delete-other-windows)
+    (let* ((one (selected-window))
+           (two (split-window-right))
+           attached (lists 0))
+      (cl-letf (((symbol-function 'herdr-core--attach-agent)
+                 (lambda (agent) (setq attached agent) (alist-get 'address agent)))
+                ((symbol-function 'herdr-core-agents)
+                 (lambda () (setq lists (1+ lists)))))
+        (should (equal (funcall (herdr-core--header-click-command '((address . "a")))
+                                (test-herdr-core--click one))
+                       "a"))
+        (should (eq (selected-window) one))
+        (should (equal (funcall (herdr-core--header-click-command '((address . "b")))
+                                (test-herdr-core--click two))
+                       "b"))
+        (should (eq (selected-window) two))
+        (should (equal attached '((address . "b"))))
+        (let ((overflow (keymap-lookup (get-text-property 1 'local-map (herdr-core--header-overflow 2))
+                                       "<header-line> <mouse-1>")))
+          (should (= (funcall overflow (test-herdr-core--click one)) 1))
+          (should (eq (selected-window) one))
+          (should (= (funcall overflow (test-herdr-core--click two)) 2))
+          (should (eq (selected-window) two)))))))
+
+(ert-deftest herdr-core-header-line-counts-each-dropped-agent ()
+  "The \"+N\" marker counts however many agents did not fit."
+  (let ((herdr-core-header-label-function (lambda (a) (alist-get 'address a)))
+        (herdr-core--attached-address nil))
+    (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 8)))
+      (cl-letf (((symbol-function 'herdr-core-list)
+                 (lambda () '(((address . "aa")) ((address . "bb")) ((address . "cc"))))))
+        (should (equal (substring-no-properties (herdr-core--header-line)) "aa +2")))
+      (cl-letf (((symbol-function 'herdr-core-list)
+                 (lambda () '(((address . "dd")) ((address . "ee"))))))
+        (should (equal (substring-no-properties (herdr-core--header-line)) "dd +1"))))))
+
+(ert-deftest herdr-core-find-attach-buffer-kills-each-dead-buffer ()
+  "Every dead attach buffer found is killed and not returned."
+  (dolist (address '("dead/1" "dead/2"))
+    (let ((buf (generate-new-buffer "*hc dead*")))
+      (with-current-buffer buf (setq herdr-core--attached-address address))
+      (should-not (herdr-core--find-attach-buffer address))
+      (should-not (buffer-live-p buf)))))
+
+(ert-deftest herdr-core-attach-args-pass-the-history-length ()
+  "--history carries `herdr-core-attach-history'."
+  (let ((herdr-core-attach-history 10))
+    (should (equal (herdr-core--attach-args "a" nil) '("attach" "--history" "10" "a"))))
+  (let ((herdr-core-attach-history 20))
+    (should (equal (herdr-core--attach-args "a" t) '("attach" "--observe" "--history" "20" "a")))))
+
+(ert-deftest herdr-core-reattach-buffer-replaces-an-old-eat-terminal ()
+  "Reattaching drops a previous eat terminal; dead buffers and no eat do nothing."
+  (defvar eat-terminal)
+  (let (deleted execs)
+    (cl-letf (((symbol-function 'eat-exec)
+               (lambda (buf _name cmd &rest _) (push cmd execs) buf))
+              ((symbol-function 'eat-term-beginning) (lambda (term) (car term)))
+              ((symbol-function 'eat-term-end) (lambda (term) (cdr term)))
+              ((symbol-function 'eat-term-delete) (lambda (term) (push term deleted) term)))
+      (dolist (case '(("a" nil 1 . 2) ("b" t 2 . 3)))
+        (let ((herdr-core-executable (concat "hc-" (car case)))
+              (herdr-core-executable-args nil))
+         (with-temp-buffer
+          (insert (if (cadr case) "old screen" (propertize "old screen" 'read-only t 'field 'x)))
+          (setq-local eat-terminal (cddr case))
+          (setq herdr-core--attached-address (car case)
+                herdr-core--observing (cadr case))
+          (should (eq (herdr-core-reattach-buffer (current-buffer)) (current-buffer)))
+          (should-not eat-terminal)
+          (should-not (get-text-property 1 'read-only)))))
+      (should (equal deleted '((2 . 3) (1 . 2))))
+      (should (equal execs '("hc-b" "hc-a")))
+      (let ((dead (generate-new-buffer "dead")))
+        (kill-buffer dead)
+        (should-not (herdr-core-reattach-buffer dead))))
+    (let ((eat (symbol-function 'eat-exec)))
+      (unwind-protect
+          (progn
+            (fmakunbound 'eat-exec)
+            (with-temp-buffer
+              (setq herdr-core--attached-address "a")
+              (should-not (herdr-core-reattach-buffer (current-buffer)))))
+        (when eat (fset 'eat-exec eat))))))
+
+(ert-deftest herdr-core-create-attach-buffer-sets-up-what-the-terminal-made ()
+  "Each terminal function's live buffer gets the header line; a dead one is left."
+  (let ((herdr-core-attach-header-line t) bufs)
+    (unwind-protect
+        (progn
+          (dolist (name '("one" "two"))
+            (let ((herdr-core-terminal-function
+                   (lambda (bname &rest _) (car (push (generate-new-buffer bname) bufs))))
+                  (herdr-core--header-line-format (list :eval name)))
+              (let ((buf (herdr-core--create-attach-buffer name)))
+                (should (equal (buffer-local-value 'header-line-format buf) (list :eval name))))))
+          (let ((herdr-core-terminal-function (lambda (&rest _) nil)))
+            (should-not (herdr-core--create-attach-buffer "none"))))
+      (mapc #'kill-buffer bufs))))
+
+(ert-deftest herdr-core-attach-agent-reattach-kills-each-old-buffer ()
+  "A reattach replaces whichever buffer the agent had."
+  (let (killed)
+    (dolist (address '("r/1" "r/2"))
+      (let ((old (generate-new-buffer "old")))
+        (push old killed)
+        (cl-letf (((symbol-function 'herdr-core--find-attach-buffer) (lambda (&rest _) old))
+                  ((symbol-function 'herdr-core--create-attach-buffer)
+                   (lambda (addr &rest _) addr)))
+          (should (equal (herdr-core--attach-agent `((address . ,address)) t) address))
+          (should-not (buffer-live-p old)))))))
+
+(ert-deftest herdr-core-sync-attach-buffer-names-renames-each-retitled-buffer ()
+  "Attach and read buffers of retitled agents take their new names."
+  (test-herdr-core--fresh
+    (let ((herdr-core-title-label "title") bufs)
+      (unwind-protect
+          (progn
+            (dolist (address '("s/1" "s/2"))
+              (puthash address `((address . ,address) (labels . (("title" . ,(concat "new " address)))))
+                       herdr-core--terminals)
+              (let ((b (generate-new-buffer "old name")))
+                (push b bufs)
+                (with-current-buffer b (setq herdr-core--attached-address address))))
+            (let ((rb (generate-new-buffer "old read")))
+              (push rb bufs)
+              (with-current-buffer rb
+                (herdr-core-read-mode)
+                (setq herdr-core--attached-address "s/1")))
+            (herdr-core--sync-attach-buffer-names)
+            (should (equal (sort (mapcar #'buffer-name bufs) #'string<)
+                           '("*hc read: new s/1*" "*hc: new s/1*" "*hc: new s/2*"))))
+        (mapc #'kill-buffer bufs)))))
+
+(ert-deftest herdr-core-layout-windows-split-from-the-selected-window ()
+  "Layouts start from whichever window is selected, with or without deleting others."
+  (save-window-excursion
+    (delete-other-windows)
+    (let ((herdr-core-layout-delete-other-windows nil))
+      (dolist (layout '(rows grid columns))
+        (delete-other-windows)
+        (select-window (split-window-right))
+        (let ((root (selected-window)))
+          (should (eq (car (herdr-core-layout-windows 2 layout)) root)))))
+    (let ((herdr-core-layout-delete-other-windows t))
+      (dolist (n '(2 5))
+        (delete-other-windows)
+        (should (= (length (herdr-core-layout-windows n 'grid)) n))))))
+
+(ert-deftest herdr-core-show-several-passes-observe-to-each-window ()
+  "Side by side attaches pass observe on and select the first window."
+  (save-window-excursion
+    (let ((herdr-core-layout 'columns) (herdr-core-layout-delete-other-windows t) seen)
+      (cl-letf (((symbol-function 'herdr-core-attach-in-window)
+                 (lambda (w a observe) (push observe seen) (set-window-buffer w (get-buffer-create "*scratch*")) a)))
+        (dolist (observe '(nil t))
+          (delete-other-windows)
+          (let ((first (selected-window)))
+            (split-window-right)
+            (other-window 1)
+            (herdr-core-show-several '(((address . "a"))) observe)
+            (should-not (eq (selected-window) first)))))
+      (should (equal seen '(t nil))))))
+
+(ert-deftest herdr-core-attach-several-stops-at-the-layout-max ()
+  "Picking stops at `herdr-core-layout-max' and passes observe on."
+  (let ((agents '(((address . "a")) ((address . "b")) ((address . "c")))) shown)
+    (cl-letf (((symbol-function 'herdr-core--fetch-agents-sync) (lambda () (copy-sequence agents)))
+              ((symbol-function 'herdr-core--format-candidate) (lambda (a) (alist-get 'address a)))
+              ((symbol-function 'herdr-core--completing-read)
+               (lambda (_prompt candidates &rest _) (caar candidates)))
+              ((symbol-function 'herdr-core-show-several)
+               (lambda (picked observe) (setq shown (list (length picked) observe)))))
+      (let ((herdr-core-layout-max 1))
+        (herdr-core-attach-several t)
+        (should (equal shown '(1 t))))
+      (let ((herdr-core-layout-max 2))
+        (herdr-core-attach-several '(4))
+        (should (equal shown '(2 (4))))))))
+
+(ert-deftest herdr-core-attach-group-asks-for-the-grouping ()
+  "A prefix argument asks for the grouping; else the option decides."
+  (let (bys)
+    (cl-letf (((symbol-function 'herdr-core--pick-group) (lambda (by _) (push by bys) '(g)))
+              ((symbol-function 'herdr-core-show-several) #'ignore))
+      (let ((answers '("machine" "kind")))
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (pop answers))))
+          (let ((current-prefix-arg '(4)))
+            (call-interactively #'herdr-core-attach-group)
+            (call-interactively #'herdr-core-attach-group))))
+      (let ((herdr-core-group-by 'tab)) (herdr-core-attach-group))
+      (let ((herdr-core-group-by nil)) (herdr-core-attach-group)))
+    (should (equal bys '(space tab kind machine)))))
+
+(ert-deftest herdr-core-current-address-reads-the-list-row ()
+  "In the list the row's address is current."
+  (with-temp-buffer
+    (herdr-core-agents-mode)
+    (let ((rows '("row/1" "row/2")))
+      (cl-letf (((symbol-function 'herdr-core--list-address) (lambda () (pop rows))))
+        (should (equal (herdr-core--current-address) "row/1"))
+        (should (equal (herdr-core--current-address) "row/2"))))))
+
+(ert-deftest herdr-core-show-and-switch-agent-attach-the-picked-agent ()
+  "Interactive show and switch attach whichever agent was picked."
+  (test-herdr-core--fresh
+    (let ((picks '(((address . "p/1")) ((address . "p/2")) ((address . "p/3")) ((address . "p/4"))))
+          attached)
+      (cl-letf (((symbol-function 'herdr-core--pick-agent) (lambda (_) (pop picks)))
+                ((symbol-function 'select-frame-set-input-focus) #'ignore)
+                ((symbol-function 'herdr-core--attach-agent)
+                 (lambda (agent &rest _) (push (alist-get 'address agent) attached) agent)))
+        (call-interactively #'herdr-core-show-agent)
+        (call-interactively #'herdr-core-show-agent)
+        (call-interactively #'herdr-core-switch-agent)
+        (call-interactively #'herdr-core-switch-agent))
+      (should (equal attached '("p/4" "p/3" "p/2" "p/1"))))))
+
+(ert-deftest herdr-core-cycling-wraps-filters-and-gives-up ()
+  "The pool keeps the current agent's scope; stepping wraps both ways or finds none."
+  (let ((agents '(((address . "a") (space . "s")) ((address . "b") (space . "s"))
+                  ((address . "c") (space . "t"))))
+        (herdr-core-cycle-scope 'space))
+    (should (equal (length (herdr-core--cycle-pool agents nil)) 3))
+    (should (equal (length (herdr-core--cycle-pool agents (car agents))) 2))
+    (should (equal (alist-get 'address (herdr-core--next agents "x" -1)) "c"))
+    (should (equal (alist-get 'address (herdr-core--next (butlast agents) "x" -1)) "b"))
+    (should (equal (alist-get 'address (herdr-core--next agents "x" 1)) "a"))
+    (should-not (herdr-core--next agents "a" 1 (lambda (a) (equal (alist-get 'address a) "z"))))
+    ;; A predicate that changes its mind between filtering and stepping finds none.
+    (let ((calls 0))
+      (should-not (herdr-core--next agents "a" 1 (lambda (_) (= (cl-incf calls) 1)))))
+    (let ((switch-actions '(one two)) shown)
+      (cl-letf (((symbol-function 'herdr-core--fetch-agents-sync) (lambda () agents))
+                ((symbol-function 'herdr-core--current-address) (lambda () "a"))
+                ((symbol-function 'herdr-core--find-agent) (lambda (_) nil))
+                ((symbol-function 'herdr-core--display-action) (lambda (_) (pop switch-actions)))
+                ((symbol-function 'herdr-core--attach-agent)
+                 (lambda (agent _reattach action) (push (cons (alist-get 'address agent) action) shown))))
+        (herdr-core--cycle 1)
+        (herdr-core--cycle -1))
+      (should (equal shown '(("c" . two) ("b" . one)))))))
+
+(ert-deftest herdr-core-machines-by-attention-follows-the-list ()
+  "Machines sort by their first agent's place; unlisted machines go last."
+  (cl-letf (((symbol-function 'herdr-core-list)
+             (lambda () '(((machine . "m2")) ((machine . "m1"))))))
+    (should (equal (mapcar (lambda (m) (alist-get 'name m))
+                           (herdr-core--machines-by-attention
+                            (list '((name . "m1")) '((name . "x")) '((name . "m2")))))
+                   '("m2" "m1" "x"))))
+  (cl-letf (((symbol-function 'herdr-core-list) (lambda () '(((machine . "m1"))))))
+    (should (equal (mapcar (lambda (m) (alist-get 'name m))
+                           (herdr-core--machines-by-attention (list '((name . "y")) '((name . "m1")))))
+                   '("m1" "y")))))
+
 (provide 'test-herdr-core-features)
 ;;; test-herdr-core-features.el ends here
 

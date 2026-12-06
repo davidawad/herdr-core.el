@@ -1865,7 +1865,7 @@ is doing; titles share their space prefix), else its display name."  (cl-check-t
 
   (let ((map (make-sparse-keymap))
         (status (alist-get 'status agent)))
-    (define-key map [header-line mouse-1] (herdr-core--header-click-command agent))
+    (define-key (1value map) [header-line mouse-1] (herdr-core--header-click-command agent))
     (propertize (funcall herdr-core-header-label-function agent)
                 'face (if (equal (alist-get 'address agent) current)
                           `(herdr-core-header-current ,(herdr-core--status-face status))
@@ -1883,17 +1883,17 @@ is doing; titles share their space prefix), else its display name."  (cl-check-t
 Clicking it opens the agent list."  (cl-check-type dropped mixed)
 
   (let ((map (make-sparse-keymap)))
-    (define-key map [header-line mouse-1]
-                (lambda (event)
-                  (interactive "e")
-                  (select-window (posn-window (event-start event)))
-                  (herdr-core-agents)))
+    (1value (define-key (1value map) [header-line mouse-1]
+                        (lambda (event)
+                          (interactive "e")
+                          (select-window (posn-window (event-start event)))
+                          (herdr-core-agents))))
     (propertize (format " +%d" dropped)
                 'face 'shadow
                 'mouse-face (list 'highlight)
                 'help-echo (format "%d more agents; click for the agent list" dropped)
                 'pointer 'hand
-                'local-map map)))
+                'local-map (1value map))))
 
 ;; (herdr-core--header-line :: (function () mixed))
 (defun herdr-core--header-line ()
@@ -1936,7 +1936,7 @@ Dead ones are killed."  (cl-check-type address mixed)
                          (eq (buffer-local-value 'herdr-core--observing buf) (and observe t))
                          (not (herdr-core--read-buffer-p buf)))
                 (or (herdr-core--buffer-live-p buf)
-                    (progn (let ((kill-buffer-query-functions nil)) (kill-buffer buf))
+                    (progn (let ((kill-buffer-query-functions nil)) (1value (kill-buffer buf)))
                            nil))))
             (buffer-list)))
 
@@ -2014,7 +2014,7 @@ OBSERVE, watch only."  (cl-check-type agent mixed)
         (progn (pop-to-buffer buf (or action '((display-buffer-same-window)))) buf)
       (when buf
         (let ((kill-buffer-query-functions nil))
-          (kill-buffer buf)))
+          (1value (kill-buffer buf))))
       (herdr-core--create-attach-buffer address observe action))))
 
 ;; (herdr-core--buffer-kind :: (function (mixed) mixed))
@@ -2059,7 +2059,7 @@ OBSERVE, watch only."  (cl-check-type agent mixed)
 (defun herdr-core--balance-layout-root (root)
   "Balance ROOT's window tree after a layout change."  (cl-check-type root mixed)
 
-  (balance-windows (or (window-parent root) root)))
+  (1value (balance-windows (or (window-parent root) root))))
 
 ;; (herdr-core--split :: (function (mixed mixed mixed) mixed))
 (defun herdr-core--split (window n direction)
@@ -2079,7 +2079,7 @@ OBSERVE, watch only."  (cl-check-type agent mixed)
   (cl-check-type layout mixed)
 
   (let* ((layout (or layout herdr-core-layout))
-         (root (progn (when herdr-core-layout-delete-other-windows (delete-other-windows))
+         (root (progn (when herdr-core-layout-delete-other-windows (1value (delete-other-windows)))
                       (selected-window)))
          (windows
           (pcase layout
@@ -2091,9 +2091,8 @@ OBSERVE, watch only."  (cl-check-type agent mixed)
                     (all nil) (left n))
                (dolist (col columns)
                  (let ((k (max 1 (min left rows))))
-                   (when (> left 0)
-                     (setq all (append all (herdr-core--split col k 'below))
-                           left (- left k)))))
+                   (setq all (append all (herdr-core--split col k 'below))
+                         left (- left k))))
                (seq-take all n)))
             (_ (herdr-core--split root n 'right)))))
     (herdr-core--balance-layout-root root)
@@ -2123,15 +2122,16 @@ With prefix OBSERVE, watch only."
   (interactive "P")  (cl-check-type observe mixed)
 
   (let ((pool (herdr-core--fetch-agents-sync)) picked)
-    (catch 'done
-      (while (and pool (< (length picked) herdr-core-layout-max))
-        (let* ((candidates (mapcar (lambda (a) (cons (herdr-core--format-candidate a) a)) pool))
-               (choice (herdr-core--completing-read
-                        (format "Agent %d (empty: done): " (1+ (length picked))) candidates))
-               (agent (cdr (assoc choice candidates))))
-          (unless agent (throw 'done nil))
-          (push agent picked)
-          (setq pool (delq agent pool)))))
+    (1value
+     (catch 'done
+       (while (and pool (< (length picked) herdr-core-layout-max))
+         (let* ((candidates (mapcar (lambda (a) (cons (herdr-core--format-candidate a) a)) pool))
+                (choice (herdr-core--completing-read
+                         (format "Agent %d (empty: done): " (1+ (length picked))) candidates))
+                (agent (cdr (assoc choice candidates))))
+           (unless agent (throw 'done nil))
+           (push agent picked)
+           (setq pool (delq agent pool))))))
     (herdr-core-show-several (nreverse picked) observe)))
 
 ;;;###autoload
