@@ -2830,6 +2830,313 @@ it, wait on it, and see a pod machine's kind from `hc machine ls'."
                                               sorts next)
                      sorts)))))
 
+;;;; Branch coverage under the pack's elisp-branch-coverage.el (dot-3kfzp)
+
+(ert-deftest herdr-core-bind-global-unbinds-only-its-own-definition ()
+  "Unbinding leaves a key someone else rebound and removes one still bound to DEF."
+  (let ((key "C-c M-9 M-8"))
+    (unwind-protect
+        (cl-letf (((symbol-function 'herdr-core--ghostel-pass) (lambda (&rest _) nil)))
+          (herdr-core--bind-global key #'ignore t)
+          (should (eq (keymap-global-lookup key) #'ignore))
+          (herdr-core--bind-global key #'identity nil)
+          (should (eq (keymap-global-lookup key) #'ignore))
+          (herdr-core--bind-global key #'ignore nil)
+          (should-not (keymap-global-lookup key)))
+      (keymap-global-unset key t))))
+
+(ert-deftest herdr-core-agent-labels-follow-the-label-options ()
+  "Session, space and tab come from whichever labels the options name."
+  (let ((record '((address . "t1")
+                  (labels . (("a" . "A") ("b" . "B"))))))
+    (dolist (case '(("a" . "A") ("b" . "B")))
+      (let ((herdr-core-title-label (car case))
+            (herdr-core-space-label (car case))
+            (herdr-core-tab-label (car case))
+            (herdr-core-labelled-only t)
+            (herdr-core-show-finished t)
+            (herdr-core-hidden-machines nil))
+        (let ((agent (herdr-core--agent record)))
+          (should (equal (alist-get 'session agent) (cdr case)))
+          (should (equal (alist-get 'space agent) (cdr case)))
+          (should (equal (alist-get 'tab agent) (cdr case))))
+        (should (equal (herdr-core--visible-p record) t))))))
+
+(ert-deftest herdr-core-sort-predicates-order-both-ways ()
+  "Recency and machine order answer both ways on distinct and equal keys."
+  (let ((old '((address . "a") (seq . 1) (machine . "m") (status . "idle")))
+        (new '((address . "b") (seq . 2) (machine . "m") (status . "idle"))))
+    (should (herdr-core-sort-by-recent new old))
+    (should-not (herdr-core-sort-by-recent old new))
+    (should (herdr-core-sort-by-machine new old))
+    (should-not (herdr-core-sort-by-machine old new))))
+
+(ert-deftest herdr-core-group-of-names-missing-keys-and-labels ()
+  "A missing group key or label names itself."
+  (should (equal (herdr-core-group-of '() 'machine) "(no machine)"))
+  (should (equal (herdr-core-group-of '() 'space) "(no space)"))
+  (should (equal (herdr-core-group-of '() '(label "x")) "(no x)"))
+  (should (equal (herdr-core-group-of '() '(label "y")) "(no y)")))
+
+(ert-deftest herdr-core-groups-sort-by-name-when-asked ()
+  "`herdr-core-group-order' name sorts the groups, nil names first."
+  (let ((herdr-core-group-order 'name))
+    (should (equal (mapcar #'car (herdr-core-groups '(((space . "b")) ((space . "a"))) 'space))
+                   '("a" "b")))
+    (should (equal (mapcar #'car (herdr-core-groups '(((space . "c"))) 'space)) '("c")))))
+
+(ert-deftest herdr-core-count-phrase-counts-the-blocked ()
+  "The blocked count appears when there are any."
+  (should (equal (herdr-core--count-phrase '(((status . "blocked"))))
+                 "1 agent, 1 blocked"))
+  (should (equal (herdr-core--count-phrase '(((status . "blocked")) ((status . "blocked"))))
+                 "2 agents, 2 blocked")))
+
+(ert-deftest herdr-core-apply-event-handles-each-type-for-several-terminals ()
+  "Created, removed, finished, foreground and other events each touch their terminal."
+  (test-herdr-core--fresh
+    (let ((refreshed 0))
+      (cl-letf (((symbol-function 'herdr-core--refresh-machines)
+                 (lambda () (setq refreshed (1+ refreshed)))))
+        (setq herdr-core--machine-names-cache '(("known" . ((name . "known")))))
+        (herdr-core--apply-event '((type . "created") (terminal . "known/t1")
+                                   (data . ((address . "known/t1") (state . "live")))))
+        (herdr-core--apply-event '((type . "created") (terminal . "other/t1")
+                                   (data . ((address . "other/t1") (state . "idle")))))
+        (should (= refreshed 1))
+        (dolist (address '("known/t1" "other/t1"))
+          (herdr-core--apply-event `((type . "finished") (terminal . ,address)
+                                     (data . ((turn . ,address)))))
+          (should (equal (alist-get 'state (gethash address herdr-core--terminals)) "finished"))
+          (should (equal (alist-get 'turn (gethash address herdr-core--terminals)) address))
+          (herdr-core--apply-event `((type . "foreground") (terminal . ,address)
+                                     (data . ((name . ,address)))))
+          (should (equal (alist-get 'foreground (gethash address herdr-core--terminals))
+                         `((name . ,address))))
+          (herdr-core--apply-event `((type . "labels") (terminal . ,address)
+                                     (data . ((keep . ,address))))))
+        (herdr-core--apply-event '((type . "foreground") (terminal . "gone") (data . nil)))
+        (herdr-core--apply-event '((type . "removed") (terminal . "known/t1")))
+        (herdr-core--apply-event '((type . "removed") (terminal . "other/t1")))
+        (should (zerop (hash-table-count herdr-core--terminals)))))))
+
+(ert-deftest herdr-core-status-changes-pass-each-old-and-new-status ()
+  "An event after the snapshot reports the status it left and the one it took."
+  (test-herdr-core--fresh
+    (let (changes)
+      (let ((herdr-core-status-change-functions
+             (list (lambda (agent old new) (push (list (alist-get 'address agent) old new) changes)))))
+        (herdr-core--apply-one '((terminal . "t1")))
+        (setq herdr-core--snapshot-seen t)
+        (puthash "t1" '((address . "t1") (state . "live") (status . ((state . "idle"))))
+                 herdr-core--terminals)
+        (herdr-core--terminals-changed)
+        (herdr-core--apply-one '((type . "status") (terminal . "t1")
+                                 (data . ((status . ((state . "working")))))))
+        (herdr-core--apply-one '((type . "status") (terminal . "t1")
+                                 (data . ((status . ((state . "blocked")))))))
+        (should (equal (nreverse changes)
+                       '(("t1" "idle" "working") ("t1" "working" "blocked"))))))))
+
+(ert-deftest herdr-core-shown-agent-runs-the-filters ()
+  "A filter's own answer decides whether the agent shows."
+  (test-herdr-core--fresh
+    (puthash "t1" '((address . "t1") (state . "live")) herdr-core--terminals)
+    (let ((herdr-core-filter-functions nil))
+      (should (herdr-core--shown-agent "t1")))
+    (let ((herdr-core-filter-functions (list (lambda (_) 'yes))))
+      (should (herdr-core--shown-agent "t1")))
+    (let ((herdr-core-filter-functions (list #'ignore)))
+      (should-not (herdr-core--shown-agent "t1")))))
+
+(ert-deftest herdr-core-apply-dispatches-each-message-kind ()
+  "Snapshots, missed snapshots, events, removed machines and unknown lines."
+  (test-herdr-core--fresh
+    (let ((refreshed 0) seen)
+      (cl-letf (((symbol-function 'herdr-core--refresh-machines)
+                 (lambda () (setq refreshed (1+ refreshed)))))
+        (let ((herdr-core-event-functions (list (lambda (m) (push m seen)))))
+          (herdr-core-apply '((terminals . (((address . "t1") (state . "live"))))))
+          (herdr-core-apply '((method . "missed")
+                              (params . ((terminals . (((address . "t2") (state . "live"))))))))
+          (should (equal (hash-table-keys herdr-core--terminals) '("t2")))
+          (herdr-core-apply '((method . "event")
+                              (params . ((type . "removed") (terminal . "t2")))))
+          (should (zerop (hash-table-count herdr-core--terminals)))
+          (herdr-core-apply '((removed . "orion")))
+          (herdr-core-apply '((other . 1)))
+          (should (= refreshed 1))
+          (should (= (length seen) 5)))))))
+
+(ert-deftest herdr-core-parse-keeps-objects-only ()
+  "An object parses; an array or a scalar does not."
+  (should (equal (herdr-core--parse "{\"a\":1}") '((a . 1))))
+  (should-not (herdr-core--parse "1"))
+  (should-not (herdr-core--parse "\"s\""))
+  (should-not (herdr-core--parse "{")))
+
+(ert-deftest herdr-core-wanted-p-sees-the-list-buffer ()
+  "The list buffer alone makes the state wanted."
+  (let ((herdr-core-mode nil)
+        (herdr-core--agents-buffer-name " *herdr-core-wanted-test*"))
+    (should-not (herdr-core--wanted-p))
+    (let ((buf (get-buffer-create herdr-core--agents-buffer-name)))
+      (unwind-protect (should (eq (herdr-core--wanted-p) buf))
+        (kill-buffer buf)))))
+
+(ert-deftest herdr-core-reconnect-timer-starts-only-while-wanted ()
+  "The scheduled reconnect starts the stream again, each time it is wanted."
+  (let ((herdr-core--process 'stream) (herdr-core--reconnect-timer nil)
+        (herdr-core-refresh-policy 'events) (herdr-core--error-notified t)
+        (starts '(first second)) reconnect)
+    (cl-letf (((symbol-function 'process-live-p) (lambda (_) nil))
+              ((symbol-function 'herdr-core--wanted-p) (lambda () t))
+              ((symbol-function 'herdr-core-start) (lambda () (pop starts)))
+              ((symbol-function 'run-at-time)
+               (lambda (_delay _repeat fn) (setq reconnect fn) 'timer)))
+      (herdr-core--sentinel 'stream "finished")
+      (should (eq (funcall reconnect) 'first))
+      (should-not herdr-core--reconnect-timer)
+      (should (eq (funcall reconnect) 'second)))))
+
+(ert-deftest herdr-core-run-sentinel-waits-for-the-process-to-end ()
+  "The run sentinel ignores a live process and reports a finished one once."
+  (let (sentinel done (live t))
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest args) (setq sentinel (plist-get args :sentinel)) 'proc))
+              ((symbol-function 'process-live-p) (lambda (_) live))
+              ((symbol-function 'process-exit-status) (lambda (_) 3)))
+      (herdr-core--run "true" nil (lambda (code out) (setq done (list code out)) 'reported))
+      (should-not (funcall sentinel 'proc "run"))
+      (should-not done)
+      (setq live nil)
+      (should (eq (funcall sentinel 'proc "finished") 'reported))
+      (should (equal done '(3 ""))))))
+
+(ert-deftest herdr-core-fetch-agents-sync-waits-for-the-snapshot-or-falls-back ()
+  "It waits for the stream's snapshot until the timeout, else lists with `hc ls'."
+  (test-herdr-core--fresh
+    (cl-letf (((symbol-function 'herdr-core-start) #'ignore)
+              ((symbol-function 'process-live-p) (lambda (_) t))
+              ((symbol-function 'accept-process-output)
+               (lambda (&rest _) (setq herdr-core--snapshot-seen t)))
+              ((symbol-function 'herdr-core--fetch-ls)
+               (lambda () '(((address . "t1") (state . "live"))))))
+      (let ((herdr-core-snapshot-timeout 10))
+        (herdr-core--fetch-agents-sync)
+        (should herdr-core--snapshot-seen))
+      (setq herdr-core--snapshot-seen nil)
+      (let ((herdr-core-snapshot-timeout -1)
+            (herdr-core-refresh-policy 'events))
+        (should (equal (mapcar (lambda (a) (alist-get 'address a)) (herdr-core--fetch-agents-sync))
+                       '("t1")))
+        (should-not herdr-core--snapshot-seen))
+      (let ((herdr-core-snapshot-timeout -1)
+            (herdr-core-refresh-policy 'poll))
+        (herdr-core--fetch-agents-sync)
+        (should herdr-core--snapshot-seen)))))
+
+(ert-deftest herdr-core-default-name-skips-empty-label-sources ()
+  "An empty label is skipped for the next source."
+  (let ((agent '((address . "t1") (labels . (("a" . "") ("b" . "Bee"))))))
+    (let ((herdr-core-name-sources '("a" "b")))
+      (should (equal (herdr-core-default-name agent) "Bee")))
+    (let ((herdr-core-name-sources '("c")))
+      (should (equal (herdr-core-default-name agent) "t1")))))
+
+(ert-deftest herdr-core-buffer-name-counts-past-several-taken-names ()
+  "Names held by other addresses' buffers push the suffix on."
+  (let ((herdr-core-buffer-name-function (lambda (_kind title) (format "*bn %s*" title)))
+        bufs)
+    (unwind-protect
+        (progn
+          (dolist (name '("*bn x*" "*bn x*<2>" "*bn x*<3>"))
+            (let ((b (get-buffer-create name)))
+              (push b bufs)
+              (with-current-buffer b (setq herdr-core--attached-address "other"))))
+          (should (equal (herdr-core-buffer-name "x") "*bn x*<4>")))
+      (mapc #'kill-buffer bufs))))
+
+(ert-deftest herdr-core-format-candidate-shows-the-blocked-kind ()
+  "The blocked kind follows the status."
+  (should (string-prefix-p "[blocked:dialog]"
+                           (herdr-core-format-candidate
+                            '((address . "a") (status . "blocked") (blocked-kind . "dialog")))))
+  (should (string-prefix-p "[blocked:question]"
+                           (herdr-core-format-candidate
+                            '((address . "a") (status . "blocked") (blocked-kind . "question"))))))
+
+(ert-deftest herdr-core-completing-read-table-groups-and-completes ()
+  "The table groups candidates and completes in their order."
+  (let (table)
+    (let ((herdr-core-completing-read-function
+           (lambda (_prompt collection &rest _) (setq table collection) "x")))
+      (herdr-core--completing-read "P: " '(("ab" . 1) ("ac" . 2) ("b" . 3))
+                                   (lambda (c) (substring c 0 1)) t))
+    (let ((group (alist-get 'group-function (cdr (funcall table "" nil 'metadata)))))
+      (should (equal (funcall group "ab" nil) "a"))
+      (should (equal (funcall group "b" nil) "b"))
+      (should (equal (funcall group "ab" t) "ab"))
+      (should (equal (funcall group "b" t) "b")))
+    (should (equal (funcall table "a" nil t) '("ab" "ac")))
+    (should (equal (funcall table "b" (lambda (c) (equal (car c) "b")) nil) t))
+    (should (equal (funcall table "a" nil nil) "a"))))
+
+(ert-deftest herdr-core-pick-from-groups-each-agent-list ()
+  "Grouped picking regroups whatever agents it is given."
+  (let ((herdr-core-picker-group-by 'space)
+        (herdr-core-group-by nil))
+    (cl-letf (((symbol-function 'herdr-core--completing-read)
+               (lambda (_prompt candidates &rest _) (car (car candidates)))))
+      (should (equal (alist-get 'address (herdr-core--pick-from '(((address . "a") (space . "s"))) "P: "))
+                     "a"))
+      (should (equal (alist-get 'address (herdr-core--pick-from '(((address . "b") (space . "s"))) "P: "))
+                     "b")))))
+
+(ert-deftest herdr-core-buffer-process-without-ghostel ()
+  "Without Ghostel's variable the buffer's own process is used; a dead buffer has none."
+  (let ((buf (generate-new-buffer " *herdr-core-proc*")))
+    (unwind-protect
+        (progn
+          (should-not (herdr-core--buffer-process buf))
+          (makunbound 'ghostel--process)
+          (should-not (herdr-core--buffer-process buf))
+          (should-not (herdr-core--buffer-live-p buf)))
+      (set-default 'ghostel--process nil)
+      (kill-buffer buf))
+    (should-not (herdr-core--buffer-live-p buf))))
+
+(ert-deftest herdr-core-terminal-runs-each-backend-for-each-program ()
+  "Ghostel and term each start whatever program, arguments and action they get."
+  (let ((orig-require (symbol-function 'require)) calls bufs)
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'require)
+                     (lambda (feature &rest args)
+                       (if (eq feature 'ghostel) t (apply orig-require feature args))))
+                    ((symbol-function 'ghostel-mode) #'ignore)
+                    ((symbol-function 'pop-to-buffer) (lambda (b action) (push action calls) b))
+                    ((symbol-function 'ghostel-exec)
+                     (lambda (&rest args) (push args calls) (car args))))
+            (push (herdr-core-terminal "*hc-g1*" "sh" '("-c" "a") nil) bufs)
+            (push (herdr-core-terminal "*hc-g2*" "bash" '("-c" "b") '((display-buffer-pop-up-window)))
+                  bufs))
+          (cl-letf (((symbol-function 'require)
+                     (lambda (feature &rest args)
+                       (unless (eq feature 'ghostel) feature)))
+                    ((symbol-function 'term-mode) #'ignore)
+                    ((symbol-function 'term-char-mode) #'ignore)
+                    ((symbol-function 'pop-to-buffer) (lambda (b action) (push action calls) b))
+                    ((symbol-function 'term-exec)
+                     (lambda (&rest args) (push args calls) (car args))))
+            (push (herdr-core-terminal "*hc-t1*" "sh" '("-i") nil) bufs)
+            (push (herdr-core-terminal "*hc-t2*" "bash" '("-l") '((display-buffer-pop-up-window)))
+                  bufs))
+          (should (= (length calls) 8))
+          (should (equal (nth 1 (nth 0 calls)) "*hc-t2*"))
+          (should (equal (nth 2 (nth 4 calls)) '("-c" "b"))))
+      (mapc #'kill-buffer bufs))))
+
 (provide 'test-herdr-core-features)
 ;;; test-herdr-core-features.el ends here
 

@@ -801,7 +801,7 @@ D-Bus), clicking which shows the agent; `message' is the quiet choice."
     (if bind
         (keymap-global-set key def)
       (when (equal (keymap-global-lookup key) def)
-        (keymap-global-unset key)))
+        (1value (keymap-global-unset key))))
     (herdr-core--ghostel-pass key bind)))
 
 ;; (herdr-core--bind-menu-key :: (function (mixed mixed) mixed))
@@ -1230,11 +1230,12 @@ list; each call returns a fresh list (of shared agent alists)."
          (unless (or (equal (herdr-core--machine address) "local")
                      (assoc (herdr-core--machine address) herdr-core--machine-names-cache))
            (herdr-core--refresh-machines)))
-        ("removed" (remhash address herdr-core--terminals)
+        ("removed" (1value (remhash address herdr-core--terminals))
          (herdr-core--terminals-changed))
         ("status" (herdr-core--update address (lambda (r) (herdr-core--merge r data '(address state)))))
-        ("finished" (herdr-core--update address (lambda (r) (setf (alist-get 'state r) "finished")
-                                                  (herdr-core--merge r data '(address state)))))
+        ("finished" (herdr-core--update
+                     address (lambda (r) (herdr-core--merge (herdr-core--merge r '((state . "finished")))
+                                                            data '(address state)))))
         ;; The foreground process (its own name, argv, cwd, pid) is the record's
         ;; `foreground', not the terminal's: merged flat, its name replaced the
         ;; terminal's --name.
@@ -1250,10 +1251,11 @@ list; each call returns a fresh list (of shared agent alists)."
     (let ((was (make-hash-table :test #'equal :size (length before))))
       (dolist (cell before) (puthash (car cell) cell was))
       (dolist (agent (herdr-core-list))
-        (when-let* ((cell (gethash (alist-get 'address agent) was)))
-          (unless (equal (cdr cell) (alist-get 'status agent))
-            (run-hook-with-args 'herdr-core-status-change-functions
-                                agent (cdr cell) (alist-get 'status agent))))))))
+        (1value
+         (when-let* ((cell (gethash (alist-get 'address agent) was)))
+           (unless (equal (cdr cell) (alist-get 'status agent))
+             (1value (run-hook-with-args 'herdr-core-status-change-functions
+                                         agent (cdr cell) (alist-get 'status agent))))))))))
 
 ;; (herdr-core--shown-agent :: (function (mixed) mixed))
 (defun herdr-core--shown-agent (address)
@@ -1274,11 +1276,12 @@ the cost of an event does not grow with the number of terminals."  (cl-check-typ
   (let* ((address (alist-get 'terminal params))
          (was (and herdr-core--snapshot-seen (herdr-core--shown-agent address))))
     (herdr-core--apply-event params)
-    (when-let* ((was)
-                (agent (herdr-core--shown-agent address))
-                (_changed (not (equal (alist-get 'status was) (alist-get 'status agent)))))
-      (run-hook-with-args 'herdr-core-status-change-functions
-                          agent (alist-get 'status was) (alist-get 'status agent)))))
+    (1value
+     (when-let* ((was)
+                 (agent (herdr-core--shown-agent address))
+                 (_changed (not (equal (alist-get 'status was) (alist-get 'status agent)))))
+       (1value (run-hook-with-args 'herdr-core-status-change-functions
+                                   agent (alist-get 'status was) (alist-get 'status agent)))))))
 
 ;; (herdr-core-apply :: (function (mixed) mixed))
 (defun herdr-core-apply (message)
@@ -1289,13 +1292,13 @@ Runs `herdr-core-status-change-functions' for each agent whose status changed." 
         (params (alist-get 'params message)))
     (cond
      ((and (null method) (assq 'terminals message))
-      (herdr-core--apply-snapshot (alist-get 'terminals message))
+      (1value (herdr-core--apply-snapshot (alist-get 'terminals message)))
       (herdr-core--stop-poll))
-     ((equal method "missed") (herdr-core--apply-snapshot (alist-get 'terminals params)))
-     ((equal method "event") (herdr-core--apply-one params))
+     ((equal method "missed") (1value (herdr-core--apply-snapshot (alist-get 'terminals params))))
+     ((equal method "event") (1value (herdr-core--apply-one params)))
      ;; A machine left (its terminals' removed events follow).
      ((assq 'removed message) (herdr-core--refresh-machines)))
-    (run-hook-with-args 'herdr-core-event-functions message)))
+    (1value (run-hook-with-args 'herdr-core-event-functions message))))
 
 ;; (herdr-core--apply-snapshot :: (function (mixed) mixed))
 (defun herdr-core--apply-snapshot (terminals)
@@ -1486,7 +1489,7 @@ Runs `herdr-core-status-change-functions' for each agent whose status changed." 
      :sentinel (lambda (process _event)
                  (unless (process-live-p process)
                    (let ((out (with-current-buffer buffer (buffer-string))))
-                     (kill-buffer buffer)
+                     (1value (kill-buffer buffer))
                      (funcall on-done (process-exit-status process) out)))))))
 
 ;; (herdr-core--hc :: (function (mixed mixed) mixed))
@@ -1777,17 +1780,17 @@ so the terminal starts at its window's size."  (cl-check-type name mixed)
     (if (require 'ghostel nil t)
         (progn
           (with-current-buffer buffer
-            (ghostel-mode)
+            (1value (ghostel-mode))
             ;; A side-by-side popup halves the PTY width.
-            (setq-local split-width-threshold nil))
+            (1value (setq-local split-width-threshold nil)))
           (pop-to-buffer buffer action)
           (ghostel-exec buffer program args `((kind . herdr) (command . ,(cons program args)))))
       (require 'term)
       (pop-to-buffer buffer action)
       (with-current-buffer buffer
-        (term-mode)
+        (1value (term-mode))
         (term-exec buffer name program nil args)
-        (term-char-mode)))
+        (1value (term-char-mode))))
     buffer))
 
 ;;;###autoload
