@@ -2956,10 +2956,10 @@ arg FORCE it types even into a blocked agent (answering its dialog)."
   (let ((got (herdr-core--call-sync "schema")))
     (with-current-buffer (get-buffer-create "*hc schema*")
       (let ((inhibit-read-only t))
-        (erase-buffer)
+        (1value (erase-buffer))
         (insert (cdr got)))
-      (when (fboundp 'js-json-mode) (js-json-mode))
-      (goto-char (point-min))
+      (when (fboundp 'js-json-mode) (1value (js-json-mode)))
+      (1value (goto-char (1value (point-min))))
       (pop-to-buffer (current-buffer)))))
 
 ;;; Starting agents
@@ -3096,7 +3096,7 @@ prefix argument, pick the MACHINE."
              (lambda (address &optional out)
                (when address
                  (message "herdr-core: started %s" name)
-                 (run-hook-with-args 'herdr-core-after-launch-functions address out)
+                 (1value (run-hook-with-args 'herdr-core-after-launch-functions address out))
                  (when herdr-core-attach-after-launch
                    (when (window-live-p window) (select-window window))
                    (herdr-core--attach-agent `((address . ,address))
