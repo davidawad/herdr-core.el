@@ -1128,7 +1128,10 @@ list; each call returns a fresh list (of shared agent alists)."
       ('nil nil)
       ((or 'machine 'space 'tab 'kind 'status)
        (or (alist-get by agent) (format "(no %s)" by)))
+      ;; Elsa does not retain bindings created by pcase's pattern expander.
+      ;; elsa-disable-next-line
       (`(label ,key) (or (cdr (assoc-string key (alist-get 'labels agent))) (format "(no %s)" key)))
+      ;; elsa-disable-next-line
       ((pred functionp) (funcall by agent)))))
 
 ;; (herdr-core-groups :: (function (mixed (or mixed nil)) mixed))
@@ -3327,11 +3330,17 @@ looking at the agent's buffer, unless `herdr-core-notify-when-visible'."  (cl-ch
 (defun herdr-core--list-column (spec)
   "The `vuistack-table' column of a `herdr-core-list-columns' SPEC."  (cl-check-type spec mixed)
 
+  ;; Elsa does not retain bindings created by pcase-let's pattern expander.
   (pcase-let ((`(,title ,width ,fn . ,rest) spec))
+    ;; elsa-disable-next-line
     (append (car rest)
+            ;; elsa-disable-next-line
             (list :header title
+                  ;; elsa-disable-next-line
                   :get (lambda (row) (or (funcall fn (plist-get row :agent)) "")))
+            ;; elsa-disable-next-line
             (and (> width 0) (list :min-width width))
+            ;; elsa-disable-next-line
             (cdr (assq fn herdr-core--column-props)))))
 
 ;; (herdr-core--helper-index :: (function (mixed) mixed))
@@ -3563,9 +3572,12 @@ See `herdr-core-agents-evil-keys'.  Nothing happens without Evil."
 (defun herdr-core--agents-props (agents)
   "The props of the list table showing AGENTS."  (cl-check-type agents mixed)
 
+  ;; Elsa does not retain bindings created by pcase-let's pattern expander.
   (pcase-let ((`(,rows . ,headers) (herdr-core--agent-rows agents)))
     (list :id herdr-core--table-id
+          ;; elsa-disable-next-line
           :columns (herdr-core--table-columns headers)
+          ;; elsa-disable-next-line
           :rows rows
           :row-id (lambda (row) (plist-get row :address))
           :action #'herdr-core--row-action
@@ -4111,8 +4123,11 @@ With prefix REATTACH, replace an existing buffer with a fresh attach."
     (setq specs (append (when k (list (list k (herdr-core--repeat-description)
                                             herdr-core-menu-repeat-command)))
                         (mapcar (lambda (s)
+                                  ;; Elsa does not retain bindings created by pcase-let.
                                   (pcase-let ((`(,key ,desc ,cmd) s))
+                                    ;; elsa-disable-next-line
                                     (if (stringp desc) (list key desc cmd)
+                                      ;; elsa-disable-next-line
                                       (list key cmd :description desc))))
                                 herdr-core-menu-suffixes)))
     (setq seen nil)
