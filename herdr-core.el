@@ -3561,8 +3561,8 @@ See `herdr-core-agents-evil-keys'.  Nothing happens without Evil."
 (defun herdr-core--table-put (&rest plist)
   "Set the keys of PLIST in the list table's state."  (cl-check-type plist mixed)
 
-  (1value (cl-loop for (key value) on plist by #'cddr
-                   do (vuistack-table--put herdr-core--table-id key value))))
+  (while plist
+    (vuistack-table--put herdr-core--table-id (pop plist) (pop plist))))
 
 ;; (herdr-core--sync-table-state :: (function () mixed))
 (defun herdr-core--sync-table-state ()
@@ -3604,10 +3604,12 @@ See `herdr-core-agents-evil-keys'.  Nothing happens without Evil."
 (defun herdr-core--table-props (agents)
   "`herdr-core--agents-props' of AGENTS under `herdr-core-list-table-props'."  (cl-check-type agents mixed)
 
-  (let ((props (herdr-core--agents-props agents)))
-    (1value (cl-loop for (key value) on herdr-core-list-table-props by #'cddr
-                     unless (memq key herdr-core--own-table-props)
-                     do (setq props (plist-put props key value))))
+  (let ((props (herdr-core--agents-props agents))
+        (extra herdr-core-list-table-props))
+    (while extra
+      (let ((key (pop extra)) (value (pop extra)))
+        (unless (memq key herdr-core--own-table-props)
+          (setq props (plist-put props key value)))))
     props))
 
 ;; (herdr-core-list-summary :: (function (mixed) mixed))
