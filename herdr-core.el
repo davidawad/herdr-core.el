@@ -3503,7 +3503,7 @@ keys win in normal and motion states, less
 `herdr-core-agents-evil-skip-keys' (`herdr-core-agents-evil-keys').
 \\{herdr-core-agents-mode-map}"
   (setq truncate-lines t)
-  (setq-local revert-buffer-function (lambda (&rest _) (herdr-core-agents-refresh)))
+  (1value (setq-local revert-buffer-function (lambda (&rest _) (herdr-core-agents-refresh))))
   ;; The stream outlives this buffer only while `herdr-core-mode' wants it.
   (add-hook 'kill-buffer-hook
             (lambda () (unless (bound-and-true-p herdr-core-mode) (herdr-core-stop)))
@@ -3521,14 +3521,15 @@ table's keys under it), the first binding of each, less
 out: Evil does not take them, and a C-c prefix here would hide the
 global one."
   (let (pairs)
-    (map-keymap
-     (lambda (event binding)
-       (let ((key (cond ((memq event '(13 return)) "RET")
-                        ((and (characterp event) (<= 32 event 126)) (string event)))))
-         (when (and key binding (not (assoc key pairs))
-                    (not (member key herdr-core-agents-evil-skip-keys)))
-           (push (cons key binding) pairs))))
-     herdr-core-agents-mode-map)
+    (1value
+     (map-keymap
+      (lambda (event binding)
+        (let ((key (cond ((memq event '(13 return)) "RET")
+                         ((and (characterp event) (<= 32 event 126)) (string event)))))
+          (when (and key binding (not (assoc key pairs))
+                     (not (member key herdr-core-agents-evil-skip-keys)))
+            (push (cons key binding) pairs))))
+      herdr-core-agents-mode-map))
     (nreverse pairs)))
 
 ;; (herdr-core--bind-evil-keys :: (function () mixed))
@@ -3560,15 +3561,15 @@ See `herdr-core-agents-evil-keys'.  Nothing happens without Evil."
 (defun herdr-core--table-put (&rest plist)
   "Set the keys of PLIST in the list table's state."  (cl-check-type plist mixed)
 
-  (cl-loop for (key value) on plist by #'cddr
-           do (vuistack-table--put herdr-core--table-id key value)))
+  (1value (cl-loop for (key value) on plist by #'cddr
+                   do (vuistack-table--put herdr-core--table-id key value))))
 
 ;; (herdr-core--sync-table-state :: (function () mixed))
 (defun herdr-core--sync-table-state ()
   "Start the table state afresh when the columns changed; follow the grouping."
   (unless (equal herdr-core--list-columns herdr-core-list-columns)
     (setq herdr-core--list-columns herdr-core-list-columns)
-    (vuistack-table-reset-state))
+    (1value (vuistack-table-reset-state)))
   (unless (equal herdr-core--list-group-by herdr-core-group-by)
     (setq herdr-core--list-group-by herdr-core-group-by)
     (when (herdr-core--table-seeded-p)
@@ -3604,9 +3605,9 @@ See `herdr-core-agents-evil-keys'.  Nothing happens without Evil."
   "`herdr-core--agents-props' of AGENTS under `herdr-core-list-table-props'."  (cl-check-type agents mixed)
 
   (let ((props (herdr-core--agents-props agents)))
-    (cl-loop for (key value) on herdr-core-list-table-props by #'cddr
-             unless (memq key herdr-core--own-table-props)
-             do (setq props (plist-put props key value)))
+    (1value (cl-loop for (key value) on herdr-core-list-table-props by #'cddr
+                     unless (memq key herdr-core--own-table-props)
+                     do (setq props (plist-put props key value))))
     props))
 
 ;; (herdr-core-list-summary :: (function (mixed) mixed))
@@ -3649,16 +3650,17 @@ not name last), each in its face: \"5 agents · 1 blocked · 3 working\"."  (cl-
   "Move to ADDRESS's line (at COLUMN), else the first agent line."  (cl-check-type address mixed)
   (cl-check-type column mixed)
 
-  (goto-char (point-min))
+  (1value (goto-char (1value (point-min))))
   (let (found)
     (while (and (not found) (not (eobp)))
       (if (and address (equal (herdr-core--list-address) address))
           (setq found t)
-        (forward-line 1)))
+        ;; From a line before the end, `forward-line' always reports 0.
+        (1value (forward-line 1))))
     (if found
         (move-to-column (or column 0))
-      (goto-char (point-min))
-      (herdr-core--skip-header 1))))
+      (1value (goto-char (1value (point-min))))
+      (1value (herdr-core--skip-header 1)))))
 
 ;; (herdr-core--agents-render :: (function () mixed))
 (defun herdr-core--agents-render ()
@@ -4024,13 +4026,13 @@ With prefix REATTACH, replace an existing buffer with a fresh attach."
     ;; (var first :: (or int nil))
     ;; (var next :: (or int nil))
     (1value (save-excursion
-      (goto-char (point-min))
+      (1value (goto-char (1value (point-min))))
       (while (not (eobp))
         (when (equal (alist-get 'status (herdr-core--find-agent (herdr-core--list-address)))
                      "blocked")
           (unless first (setq first (point)))
           (when (and (not next) (> (point) here)) (setq next (point))))
-        (forward-line 1))))
+        (1value (forward-line 1)))))
     (if-let* ((position (or next first)))
         (goto-char position)
       (message "No blocked agent"))))
