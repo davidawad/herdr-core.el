@@ -3408,6 +3408,444 @@ it, wait on it, and see a pod machine's kind from `hc machine ls'."
                            (herdr-core--machines-by-attention (list '((name . "y")) '((name . "m1")))))
                    '("m1" "y")))))
 
+(ert-deftest herdr-core-switch-machine-space-and-tab-pick-in-each-group ()
+  "Machine, space and tab switching offer whichever group was picked."
+  (test-herdr-core--fresh
+    (let ((agents '(((address . "m1/1") (machine . "m1")) ((address . "m2/1") (machine . "m2"))))
+          (groups '(("s1" ((address . "x"))) ("s2" ((address . "y")))
+                    ("t1" ((address . "z"))) ("t2" ((address . "w")))))
+          (machines '("m1 " "m2 "))
+          picked)
+      (cl-letf (((symbol-function 'herdr-core--fetch-agents-sync) (lambda () agents))
+                ((symbol-function 'herdr-core-machines)
+                 (lambda () '(((name . "m1") (kind . "ssh") (state . "up") (agents . (((status . "idle")))))
+                              ((name . "m2") (kind . "pod") (state . "down") (agents . (((status . "idle"))))))))
+                ((symbol-function 'herdr-core--completing-read)
+                 (lambda (_prompt candidates &rest _)
+                   (let ((prefix (pop machines)))
+                     (car (seq-find (lambda (c) (string-prefix-p prefix (car c))) candidates)))))
+                ((symbol-function 'herdr-core--pick-group) (lambda (&rest _) (pop groups)))
+                ((symbol-function 'herdr-core--pick-in)
+                 (lambda (agents prompt) (push (cons prompt (length agents)) picked) prompt)))
+        (call-interactively #'herdr-core-switch-machine)
+        (call-interactively #'herdr-core-switch-machine)
+        (herdr-core-switch-space)
+        (herdr-core-switch-space)
+        (herdr-core-switch-tab)
+        (herdr-core-switch-tab))
+      (should (equal (nreverse picked)
+                     '(("Agent on m1: " . 1) ("Agent on m2: " . 1)
+                       ("Agent in s1: " . 1) ("Agent in s2: " . 1)
+                       ("Agent in t1: " . 1) ("Agent in t2: " . 1)))))))
+
+(ert-deftest herdr-core-attach-terminal-takes-a-listed-or-typed-address ()
+  "A listed choice maps to its address; anything else is the address typed."
+  (test-herdr-core--fresh
+    (puthash "t1" '((address . "t1") (state . "live")) herdr-core--terminals)
+    (let ((choices '("t1 · live · t1" "typed/2")) attached)
+      (cl-letf (((symbol-function 'herdr-core--fetch-agents-sync) #'ignore)
+                ((symbol-function 'herdr-core--completing-read) (lambda (&rest _) (pop choices)))
+                ((symbol-function 'herdr-core--attach-agent)
+                 (lambda (agent &rest _) (push (alist-get 'address agent) attached))))
+        (call-interactively #'herdr-core-attach-terminal)
+        (call-interactively #'herdr-core-attach-terminal))
+      (should (equal attached '("typed/2" "t1"))))))
+
+(ert-deftest herdr-core-attach-agent-command-passes-reattach ()
+  "The prefix argument reattaches the picked agent."
+  (let ((picks '(((address . "a")) ((address . "b")))) seen)
+    (cl-letf (((symbol-function 'herdr-core--pick-agent) (lambda (_) (pop picks)))
+              ((symbol-function 'herdr-core--attach-agent)
+               (lambda (agent reattach) (push (cons (alist-get 'address agent) reattach) seen) agent)))
+      (call-interactively #'herdr-core-attach-agent)
+      (let ((current-prefix-arg '(4)))
+        (call-interactively #'herdr-core-attach-agent)))
+    (should (equal seen '(("b" 4) ("a"))))))
+
+(ert-deftest herdr-core-render-reports-each-failing-renderer ()
+  "A failing renderer is reported with its error; the others still run."
+  (let (messages ran)
+    (cl-letf (((symbol-function 'message) (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+      (with-temp-buffer
+        (insert "abcdef")
+        (let ((herdr-core-renderers
+               (list (lambda (&rest _) (error "Broken one"))
+                     (lambda (beg end _) (push (cons beg end) ran))
+                     (lambda (&rest _) (error "Broken two")))))
+          (herdr-core-render 1 4 nil)
+          (herdr-core-render 2 6 nil))))
+    (should (equal ran '((2 . 6) (1 . 4))))
+    (should (= (length messages) 4))
+    (should (string-match-p "Broken two" (car messages)))))
+
+(ert-deftest herdr-core-fill-read-buffer-starts-read-mode-with-the-follow-option ()
+  "A fresh read buffer takes `herdr-core-read-follow'; an unknown agent its address."
+  (test-herdr-core--fresh
+    (let ((herdr-core-renderers nil) bufs)
+      (unwind-protect
+          (dolist (case '(("m1/t1" . nil) ("m2/t1" . t)))
+            (let ((herdr-core-read-follow (cdr case))
+                  (buf (generate-new-buffer "read")))
+              (push buf bufs)
+              (herdr-core--fill-read-buffer buf (car case) (car case))
+              (with-current-buffer buf
+                (should (derived-mode-p 'herdr-core-read-mode))
+                (should (eq herdr-core--read-follow (cdr case)))
+                (should (equal (buffer-string) (car case))))))
+        (mapc #'kill-buffer bufs)))))
+
+(ert-deftest herdr-core-read-asks-for-the-configured-lines-and-display ()
+  "`hc read' gets `herdr-core-read-lines'; the buffer shows with the read action."
+  (test-herdr-core--fresh
+    (let (args shown bufs)
+      (cl-letf (((symbol-function 'herdr-core--hc)
+                 (lambda (a callback) (push a args) (funcall callback 0 "out")))
+                ((symbol-function 'herdr-core--fill-read-buffer)
+                 (lambda (buf &rest _) (push buf bufs) buf))
+                ((symbol-function 'pop-to-buffer) (lambda (_buf action) (push action shown))))
+        (dolist (case '((10 . one) (20 . two)))
+          (let ((herdr-core-read-lines (car case))
+                (herdr-core-display-actions `((read . ,(cdr case)))))
+            (herdr-core--read "r/1"))))
+      (mapc #'kill-buffer (delete-dups bufs))
+      (should (equal (mapcar (lambda (a) (nth 2 a)) args) '("20" "10")))
+      (should (equal shown '(two one))))))
+
+(ert-deftest herdr-core-read-send-sends-what-was-typed ()
+  "The typed text goes to this buffer's agent."
+  (let (sent)
+    (cl-letf (((symbol-function 'herdr-core--send) (lambda (_agent text) (push text sent) text)))
+      (with-temp-buffer
+        (setq herdr-core--attached-address "a")
+        (herdr-core-read-send "one")
+        (herdr-core-read-send "two")))
+    (should (equal sent '("two" "one")))))
+
+(ert-deftest herdr-core-render-ansi-and-links-work-from-any-start ()
+  "ANSI and link rendering start at BEG; existing buttons and other regexps are kept."
+  (let (opened)
+    (with-temp-buffer
+      (insert "x \e[31mred\e[0m https://a.example/x https://b.example/y")
+      (herdr-core-render-ansi 3 (point-max) nil)
+      (herdr-core-render-ansi 1 (point-max) nil)
+      (should (equal (buffer-substring-no-properties 1 6) "x red"))
+      (let ((herdr-core-browse-url-function (lambda (url) (push url opened) url)))
+        (herdr-core-render-links 1 (point-max) nil)
+        (herdr-core-render-links 8 (point-max) nil)
+        (let ((herdr-core-url-regexp "https://b[^ ]+"))
+          (herdr-core-render-links 1 (point-max) nil))
+        (goto-char (point-min))
+        (forward-button 1)
+        (should (equal (button-activate (button-at (point))) "https://a.example/x"))
+        (forward-button 1)
+        (should (equal (button-activate (button-at (point))) "https://b.example/y"))))
+    (should (equal opened '("https://b.example/y" "https://a.example/x")))))
+
+(ert-deftest herdr-core-agent-file-expands-home-absolute-and-relative ()
+  "Home and absolute paths expand alone; relative ones against the cwd or here."
+  (should (equal (herdr-core--agent-file nil "~/x") (expand-file-name "~/x")))
+  (should (equal (herdr-core--agent-file nil "/abs") "/abs"))
+  (should (equal (herdr-core--agent-file '((cwd . "/w/")) "rel") "/w/rel"))
+  (let ((default-directory "/d/"))
+    (should (equal (herdr-core--agent-file nil "rel") "/d/rel")))
+  (let ((default-directory "/e/"))
+    (should (equal (herdr-core--agent-file nil "rel") "/e/rel"))))
+
+(ert-deftest herdr-core-open-file-goes-to-the-line-here-and-elsewhere ()
+  "Local files open at their line; remote ones read with or without the cwd."
+  (let ((file (make-temp-file "herdr-open" nil ".txt" "one\ntwo\nthree\n")) calls bufs)
+    (unwind-protect
+        (progn
+          (let ((herdr-core-find-file-function (lambda (f) (push (find-file-noselect f) bufs)
+                                                 (set-buffer (car bufs)))))
+            (with-temp-buffer
+              (herdr-core-open-file nil file 2)
+              (should (= (line-number-at-pos) 2))
+              (herdr-core-open-file nil file 9)
+              (should (= (line-number-at-pos) 4))))
+          (cl-letf (((symbol-function 'herdr-core--call-sync)
+                     (lambda (&rest args) (push args calls) '(0 . "a\nb\nc\n")))
+                    ((symbol-function 'pop-to-buffer) #'ignore))
+            (dolist (case '(("m1" nil 9) ("m2" "/w" 2) ("m3" nil nil)))
+              (let ((buf (herdr-core-open-file `((machine . ,(nth 0 case)) (cwd . ,(nth 1 case)))
+                                               "/f.txt" (nth 2 case))))
+                (push buf bufs)
+                (with-current-buffer buf
+                  (should (= (line-number-at-pos) (min 4 (or (nth 2 case) 1))))))))
+          (should (equal (cadr calls) '("file" "read" "--on" "m2" "--cwd" "/w" "/f.txt")))
+          (should (equal (nth 2 calls) '("file" "read" "--on" "m1" "/f.txt"))))
+      (mapc #'kill-buffer bufs)
+      (delete-file file))))
+
+(ert-deftest herdr-core-open-file-reports-the-failing-machine ()
+  "A failed remote read names the machine."
+  (cl-letf (((symbol-function 'herdr-core--call-sync) (lambda (&rest _) '(1 . "no"))))
+    (should (equal (cadr (should-error (herdr-core-open-file '((machine . "m1")) "/f") :type 'user-error))
+                   "herdr-core: hc file read /f on m1 failed: no"))
+    (should (equal (cadr (should-error (herdr-core-open-file '((machine . "m2")) "/f") :type 'user-error))
+                   "herdr-core: hc file read /f on m2 failed: no"))))
+
+(ert-deftest herdr-core-render-files-buttons-local-and-remote-paths ()
+  "Existing local files and remote absolute paths become buttons, with their lines."
+  (let ((dir (make-temp-file "herdr-files" t)) opened)
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory dir)))
+          (with-temp-file (expand-file-name "a.txt" dir) (insert "x"))
+          (with-temp-buffer
+            (insert "see a.txt:3 and / and missing.txt then /r/b.txt:7 /r/c.txt")
+            (cl-letf (((symbol-function 'herdr-core-open-file)
+                       (lambda (_agent path line) (push (cons path line) opened))))
+              (herdr-core-render-files 1 (point-max) `((cwd . ,dir)))
+              (herdr-core-render-files 20 (point-max) '((machine . "m1")))
+              (let ((herdr-core-file-regexp "\\(/r/c\\.txt\\)"))
+                (herdr-core-render-files 1 (point-max) '((machine . "m2"))))
+              (goto-char (point-min))
+              (let (echoes)
+                (while (ignore-errors (forward-button 1))
+                  (push (get-text-property (point) 'help-echo) echoes)
+                  (button-activate (button-at (point))))
+                (should (equal (nreverse echoes)
+                               '("Open a.txt" "Open /r/b.txt on m1" "Open /r/c.txt on m1")))))))
+      (delete-directory dir t))
+    (should (equal opened '(("/r/c.txt") ("/r/b.txt" . 7) ("a.txt" . 3))))))
+
+(ert-deftest herdr-core-create-image-checks-display-and-type ()
+  "An image needs a display and its type; the width option is passed on."
+  (let (widths (display t))
+    (cl-letf (((symbol-function 'create-image)
+               (lambda (file _type _data-p &rest props)
+                 (push (plist-get props :max-width) widths)
+                 (and (plist-get props :max-width)
+                      (list 'image :type (intern (file-name-extension file)) :width (plist-get props :max-width)))))
+              ((symbol-function 'display-images-p) (lambda () display))
+              ((symbol-function 'image-type-available-p) (lambda (type) (eq type 'png))))
+      (let ((herdr-core-image-max-width 10))
+        (should (equal (herdr-core--create-image "a.png") '(image :type png :width 10))))
+      (let ((herdr-core-image-max-width 30))
+        (should (equal (herdr-core--create-image "a.png") '(image :type png :width 30))))
+      (let ((herdr-core-image-max-width 20))
+        (setq display nil)
+        (should-not (herdr-core--create-image "a.png")))
+      (let ((herdr-core-image-max-width nil))
+        (setq display t)
+        (should-not (herdr-core--create-image "a.png")))
+      (let ((herdr-core-image-max-width 5))
+        (setq display 'yes)
+        (should-not (herdr-core--create-image "a.svg"))))
+    (should (equal widths '(5 nil 20 30 10)))))
+
+(ert-deftest herdr-core-insert-image-after-adds-an-overlay-per-image ()
+  "Each image gets its own overlay below its line."
+  (with-temp-buffer
+    (insert "one\ntwo\n")
+    (herdr-core--insert-image-after 1 'image-a "a.png")
+    (herdr-core--insert-image-after 5 'image-b "b.png")
+    (should (equal (sort (mapcar (lambda (ov) (overlay-get ov 'herdr-core-image))
+                                 (overlays-in (point-min) (point-max)))
+                         #'string<)
+                   '("a.png" "b.png")))))
+
+(ert-deftest herdr-core-remote-image-action-names-the-path-it-misses ()
+  "Fetch and display failures name their path."
+  (cl-letf (((symbol-function 'herdr-core--remote-image-data) (lambda (_ path) (and (equal path "/b") "data")))
+            ((symbol-function 'herdr-core--create-image) (lambda (&rest _) nil)))
+    (with-temp-buffer
+      (insert "x")
+      (let ((button (make-text-button 1 2)))
+        (should (equal (cadr (should-error (funcall (herdr-core--remote-image-action nil "/a") button)))
+                       "Cannot fetch /a"))
+        (should (equal (cadr (should-error (funcall (herdr-core--remote-image-action nil "/b") button)))
+                       "Cannot show /b here"))
+        (cl-letf (((symbol-function 'herdr-core--remote-image-data) (lambda (&rest _) nil)))
+          (should (equal (cadr (should-error (funcall (herdr-core--remote-image-action nil "/c") button)))
+                         "Cannot fetch /c")))
+        (cl-letf (((symbol-function 'herdr-core--remote-image-data) (lambda (&rest _) "d")))
+          (should (equal (cadr (should-error (funcall (herdr-core--remote-image-action nil "/d") button)))
+                         "Cannot show /d here")))))))
+
+(ert-deftest herdr-core-render-images-shows-local-inline-and-clickable-images ()
+  "Local images show; remote ones show inline, as buttons, or not at all."
+  (let ((dir (make-temp-file "herdr-images" t)) inserted)
+    (unwind-protect
+        (progn
+          (dolist (f '("a.png" "b.png")) (with-temp-file (expand-file-name f dir) (insert "x")))
+          (cl-letf (((symbol-function 'herdr-core--create-image)
+                     (lambda (file-or-data &optional _) (and (not (equal file-or-data "bad")) (list 'img file-or-data))))
+                    ((symbol-function 'herdr-core--insert-image-after)
+                     (lambda (_pos image path) (push (cons path image) inserted) path))
+                    ((symbol-function 'herdr-core--remote-image-data)
+                     (lambda (_agent path) (and (not (equal path "/r/none.png")) (concat "data" path)))))
+            (with-temp-buffer
+              (insert (format "%s/a.png %s/b.png %s/no.png x.txt" dir dir dir))
+              (herdr-core-render-images 1 (point-max) nil)
+              (herdr-core-render-images 2 (point-max) `((cwd . ,dir)))
+              (let ((herdr-core-image-regexp "a\\.png\\'"))
+                (herdr-core-render-images 1 (point-max) nil)))
+            (with-temp-buffer
+              (insert "/r/c.png rel.png /r/none.png /r/d.png")
+              (let ((herdr-core-render-remote-images nil))
+                (herdr-core-render-images 1 (point-max) '((machine . "m1"))))
+              (let ((herdr-core-render-remote-images 'inline))
+                (herdr-core-render-images 1 (point-max) '((machine . "m1")))
+                (herdr-core-render-images 5 (point-max) '((machine . "m2"))))
+              (let ((herdr-core-render-remote-images 'click))
+                (herdr-core-render-images 1 (point-max) '((machine . "m1")))
+                (herdr-core-render-images 3 (point-max) '((machine . "m2"))))
+              (let ((pos (point-min)) echoes)
+                (while pos
+                  (when-let* ((echo (get-text-property pos 'help-echo))) (push echo echoes))
+                  (setq pos (next-single-property-change pos 'help-echo)))
+                (should (equal (nreverse echoes)
+                               '("Show /r/c.png from m1" "Show /r/none.png from m1"
+                                 "Show /r/d.png from m1")))))))
+      (delete-directory dir t))
+    (should (equal (mapcar #'car inserted)
+                   (list "/r/d.png" "/r/d.png" "/r/c.png"
+                         (concat dir "/a.png") (concat dir "/b.png") (concat dir "/b.png")
+                         (concat dir "/a.png"))))))
+
+(ert-deftest herdr-core-render-diffs-marks-each-diff-and-opens-it ()
+  "Each diff is colored and opens in its own diff buffer."
+  (test-herdr-core--fresh
+    (let (bufs)
+      (cl-letf (((symbol-function 'pop-to-buffer) (lambda (buf &rest _) (push buf bufs) buf)))
+        (with-temp-buffer
+          (insert "text\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n same\n\nmore\ndiff --git a/y b/y")
+          (herdr-core-render-diffs 1 (point-max) nil)
+          (herdr-core-render-diffs 3 (point-max) nil)
+          (should (= (length (herdr-core--diff-regions 1 (point-max))) 2))
+          (setq herdr-core--attached-address "d/1")
+          (goto-char 8)
+          (should (string-prefix-p "--- a/x" (with-current-buffer (herdr-core-read-open-diff) (buffer-string))))
+          (setq herdr-core--attached-address "d/2")
+          (goto-char (- (point-max) 2))
+          (should (string-prefix-p "diff --git" (with-current-buffer (herdr-core-read-open-diff) (buffer-string))))))
+      (should (equal (mapcar #'buffer-name bufs) '("*hc diff: d/2*" "*hc diff: d/1*")))
+      (mapc #'kill-buffer bufs))))
+
+(ert-deftest herdr-core-talk-replies-report-each-refusal ()
+  "Refusals name the verb, the agent and hc's reply."
+  (let (messages)
+    (cl-letf (((symbol-function 'message) (lambda (fmt &rest args) (car (push (apply #'format fmt args) messages))))
+              ((symbol-function 'herdr-core--hc) (lambda (_args callback) (funcall callback 1 " busy \n"))))
+      (funcall (herdr-core--report "pressed" '((address . "a"))) 1 "no\n")
+      (funcall (herdr-core--report "waited" '((address . "b"))) 2 "gone\n")
+      (herdr-core--send '((address . "a")) "x")
+      (herdr-core--send '((address . "b")) "y" t))
+    (should (equal (nreverse messages)
+                   '("herdr-core: hc pressed a refused: no" "herdr-core: hc waited b refused: gone"
+                     "herdr-core: hc send a refused (blocked or gone?): busy"
+                     "herdr-core: hc send b refused (blocked or gone?): busy")))))
+
+(ert-deftest herdr-core-target-agent-picks-with-each-prompt ()
+  "Without a current agent the prompt picks one."
+  (let (prompts)
+    (cl-letf (((symbol-function 'herdr-core--current-address) #'ignore)
+              ((symbol-function 'herdr-core--pick-agent) (lambda (prompt) (push prompt prompts) prompt)))
+      (should (equal (herdr-core--target-agent "One: ") "One: "))
+      (should (equal (herdr-core--target-agent "Two: ") "Two: ")))))
+
+(ert-deftest herdr-core-region-commands-read-the-region-and-prefix ()
+  "Send and submit take the region or line, and send the prefix as force."
+  (let (sent)
+    (cl-letf (((symbol-function 'herdr-core-send-region)
+               (lambda (beg end &optional force) (push (list beg end force) sent))))
+      (with-temp-buffer
+        (insert "one\ntwo")
+        (goto-char 1)
+        (call-interactively #'herdr-core-submit-region)
+        (goto-char (point-max))
+        (call-interactively #'herdr-core-submit-region)))
+    (should (equal sent '((5 8 t) (1 4 t)))))
+  (let (sent)
+    (cl-letf (((symbol-function 'herdr-core--pick-agent) (lambda (_) 'agent))
+              ((symbol-function 'herdr-core--send) (lambda (_agent text force) (push (cons text force) sent))))
+      (let ((herdr-core-region-format-function #'buffer-substring-no-properties))
+        (with-temp-buffer
+          (insert "one\ntwo")
+          (goto-char 1)
+          (call-interactively #'herdr-core-send-region)
+          (goto-char (point-max))
+          (let ((current-prefix-arg '(4)))
+            (call-interactively #'herdr-core-send-region)))))
+    (should (equal sent '(("two" 4) ("one"))))))
+
+(ert-deftest herdr-core-send-keys-asks-for-each-agent-s-keys ()
+  "The keys prompt names the target agent."
+  (let ((agents '(((address . "a")) ((address . "b")))) prompts sent)
+    (cl-letf (((symbol-function 'herdr-core--target-agent) (lambda (_) (pop agents)))
+              ((symbol-function 'read-string) (lambda (prompt) (push prompt prompts) "enter"))
+              ((symbol-function 'herdr-core--hc) (lambda (args _) (push args sent))))
+      (let ((herdr-core-name-function (lambda (a) (alist-get 'address a))))
+        (call-interactively #'herdr-core-send-keys)
+        (call-interactively #'herdr-core-send-keys)))
+    (should (equal prompts '("Keys for b: " "Keys for a: ")))
+    (should (equal sent '(("keys" "b" "enter") ("keys" "a" "enter"))))))
+
+(ert-deftest herdr-core-open-file-counts-lines-from-the-accessible-start ()
+  "A narrowed file buffer counts the line from its accessible start."
+  (let ((file (make-temp-file "herdr-narrow" nil ".txt" "one\ntwo\nthree\n")) buf)
+    (unwind-protect
+        (let ((herdr-core-find-file-function
+               (lambda (f) (setq buf (find-file-noselect f)) (set-buffer buf))))
+          (with-temp-buffer
+            (herdr-core-open-file nil file 1)
+            (should (= (point) 1))
+            (narrow-to-region 5 (point-max))
+            (herdr-core-open-file nil file 1)
+            (should (= (point) 5))
+            (widen)))
+      (kill-buffer buf)
+      (delete-file file))))
+
+(ert-deftest herdr-core-render-files-skips-bare-slashes ()
+  "A path of slashes only is not a file button."
+  (with-temp-buffer
+    (insert "// /x.txt")
+    (let ((herdr-core-file-regexp "\\(/+\\(?:x\\.txt\\)?\\)"))
+      (herdr-core-render-files 1 (point-max) '((machine . "m1"))))
+    (should-not (button-at 1))
+    (should (button-at 5))))
+
+(ert-deftest herdr-core-render-images-follows-the-file-regexp ()
+  "Only paths `herdr-core-file-regexp' finds are considered."
+  (let (seen)
+    (cl-letf (((symbol-function 'herdr-core--agent-file) (lambda (_ path) (push path seen) path))
+              ((symbol-function 'file-exists-p) #'ignore))
+      (with-temp-buffer
+        (insert "a.png b.png")
+        (let ((herdr-core-file-regexp "\\(a\\.png\\)")) (herdr-core-render-images 1 (point-max) nil))
+        (let ((herdr-core-file-regexp "\\(b\\.png\\)")) (herdr-core-render-images 1 (point-max) nil))))
+    (should (equal seen '("b.png" "a.png")))))
+
+(ert-deftest herdr-core-diff-regions-end-at-a-non-diff-line ()
+  "A diff ends at the first line that is not part of one."
+  (with-temp-buffer
+    (insert "--- a/x\n+++ b/x\n@@ -1 +1 @@\n+new\nplain text\n")
+    (should (equal (herdr-core--diff-regions 1 (point-max)) '((1 . 34))))))
+
+(ert-deftest herdr-core-interrupt-agent-reports-each-failure ()
+  "A failed interrupt reports hc's own reply."
+  (let ((replies '(" no such agent\n" " gone\n")) messages)
+    (cl-letf (((symbol-function 'herdr-core--hc) (lambda (_ callback) (funcall callback 1 (pop replies))))
+              ((symbol-function 'message) (lambda (fmt &rest args) (push (apply #'format fmt args) messages))))
+      (let ((herdr-core-name-function (lambda (a) (alist-get 'address a))))
+        (herdr-core-interrupt-agent '((address . "a")))
+        (herdr-core-interrupt-agent '((address . "b")))))
+    (should (equal messages '("herdr-core: interrupt b: gone" "herdr-core: interrupt a: no such agent")))))
+
+(ert-deftest herdr-core-put-file-asks-for-a-file-for-each-agent ()
+  "The file prompt names the target agent."
+  (let ((agents '(((address . "a")) ((address . "b")))) prompts sent)
+    (cl-letf (((symbol-function 'herdr-core--target-agent) (lambda (_) (pop agents)))
+              ((symbol-function 'read-file-name) (lambda (prompt &rest _) (push prompt prompts) "/f"))
+              ((symbol-function 'herdr-core--hc) (lambda (args _) (push args sent))))
+      (let ((herdr-core-name-function (lambda (a) (alist-get 'address a))))
+        (call-interactively #'herdr-core-put-file)
+        (call-interactively #'herdr-core-put-file)))
+    (should (equal prompts '("File for b: " "File for a: ")))
+    (should (equal sent '(("put" "--json" "b" "/f") ("put" "--json" "a" "/f"))))))
+
 (provide 'test-herdr-core-features)
 ;;; test-herdr-core-features.el ends here
 
