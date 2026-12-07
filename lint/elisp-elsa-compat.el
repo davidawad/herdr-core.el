@@ -1,7 +1,9 @@
 ;;; elisp-elsa-compat.el --- Elsa fixes: lexical-binding, when-let*, gensyms, workers -*- lexical-binding: t -*-
 
 ;; Part of swe-project-plugin-pack-elisp (dot-j74ah, dot-dkb1c; the gensym through
-;; and/or fixes below were ported from financial-chart-el, dot-aso2l, dot-75yga).
+;; and/or fixes below were ported from financial-chart-el, dot-aso2l, dot-75yga;
+;; the edebug definitions, per-predicate bools, writable constant bindings,
+;; widened `setq' and closure fixes from eas-el, dot-cm8wc).
 ;;
 ;; Elsa 20250717 reads every analysed file (including dependencies such as
 ;; cl-generic.el) into a temp buffer and calls `emacs-lisp-mode', which leaves
@@ -15,7 +17,9 @@
 ;; elsa-scope-add-var ... nil).  In a worker, Elsa's debugger then printed
 ;; every backtrace frame in full, Elsa's whole EIEIO state included, until
 ;; the worker ran out of memory: the "peculiar error" of dot-dkb1c.  This
-;; shim analyses such a binding as a form and bounds the backtrace.
+;; shim analyses such a binding as a form, and a worker's failure is
+;; reported with its error, bounded, and no backtrace: formatting one
+;; holding cyclic EIEIO types could allocate gigabytes first.
 ;;
 ;; A function annotation Elsa cannot read (`&optional' in a function type)
 ;; aborted the whole file; it is now an Elsa error on that definition.
@@ -30,11 +34,26 @@
 ;; uninterned symbol of an expansion is now interned under a name of its
 ;; own (NAME-elsa-gensym-N) before printing.
 ;;
+;; Elsa expands a macro by instrumenting it with edebug and reading
+;; positions back from each definition's offsets.  It unwrapped only
+;; `edebug-anon' definitions and added the top-level form's start to
+;; their offsets, so a named local definition (`cl-labels', `cl-flet':
+;; NAME@cl-flet@N) was read with its enclosing form's offsets: past
+;; their end that signalled args-out-of-range and Elsa analysed the
+;; unexpanded form as a call (every local parameter a free variable);
+;; within them, the bodies went unchecked.  Anonymous and local
+;; definitions are now unwrapped with their own offsets and start.
+;; Another named definition (the body of an `ert-deftest', `cl-defun'
+;; or `cl-defmethod') Elsa reads as nil, unchecked; with
+;; ELSA_CHECK_DEFINITION_BODIES=1 it is unwrapped too (eas-el checks
+;; them; the other repositories' totals would rise, dot-cm8wc).
+;;
 ;; A function called through a variable inside a macro (`(funcall f x)'
 ;; in a `cl-loop' clause) has the position marker `(elsa--form POS f)' as
 ;; its head, and Elsa checked the call's arguments against `elsa--form''s
 ;; own arity ("Function `elsa--form' expects at least 2 arguments").
-;; The head is now the marked form.
+;; The head is now the marked form; in (funcall (elsa--form POS F) ...)
+;; the marker is analysed, then the call uses F.
 ;;
 ;; `declare-function' has no edebug spec, so Elsa analysed it as a call
 ;; and reported its function name and arglist as free variables.  It is
@@ -53,7 +72,14 @@
 ;; checked.  A value Elsa's own check accepts (against the variable's
 ;; latest type) is still accepted: herdr-core's (push (split-window (car
 ;; windows) ...) windows), with WINDOWS annotated (list mixed), was
-;; Elsa-clean before and is again (dot-37dcq).
+;; Elsa-clean before and is again (dot-37dcq).  For a lexical variable
+;; the value is also accepted when the binding's or the latest type,
+;; nil and t widened to mixed and a number to number, accepts it, or
+;; when it could ever be assigned to the binding's type (as an argument
+;; is checked: a mixed value could) (eas-el).  A variable bound to a
+;; constant's value, (let ((x CONST)) ...), took the constant's
+;; (readonly TYPE), so every later `setq' of it was an error; it now has
+;; TYPE.
 ;;
 ;; Elsa analyses a pcase `(let PAT EXP)' pattern (debug.el has one) as a
 ;; `let' whose bindings name no variable, and `elsa-scope-add-var' had no
@@ -107,8 +133,24 @@
 ;; (`frame-configuration-p') decided what every predicate narrows to:
 ;; after (consp l), L was a frame-configuration ("Argument 1 accepts type
 ;; `(or (cons mixed mixed) nil)' but received `frame-configuration'").
-;; That shared refinement is now cleared after each `require' (from
+;; Each (is TYPE) now gets a bool of its own, the shared bool is reset
+;; and Elsa's predicate declarations are loaded again (eas-el); the
+;; shared refinement is also still cleared after each `require' (from
 ;; financial-chart-el's Elsa extension, dot-aso2l).
+;;
+;; With predicates narrowing again, (elsa-form-bool-vector-p form) made
+;; FORM a class, so (oset form reachable (elsa-state-get-reachability
+;; state)) was checked: the slot is `trinary', a `cl-defstruct', so
+;; (struct trinary), and Elsa annotates the getter as returning (class
+;; trinary), which a struct type rejected (herdr-core-el, dot-pazre).
+;; A `(class NAME)' naming a defstruct and no class is now accepted as,
+;; and accepts, `(struct NAME)'.
+;;
+;; A lambda's (or local function's) body was analysed in the flow of
+;; the form creating it, and its assignments leaked into that flow:
+;; closures sharing a variable bound to nil saw it as nil, or as what a
+;; sibling closure had assigned.  A closure runs at an unknown point, so
+;; in its body such a variable is mixed, and its assignments stay in it.
 ;;
 ;; Fixes above apply in the main process and in every Elsa worker (each
 ;; worker loads this file).
@@ -201,6 +243,9 @@ index was a list and a call matching no overload crashed sorting them
 (defvar elisp-elsa-compat--expanding nil
   "Non-nil while Elsa macroexpands a form (`elsa--macroexpand-form').")
 
+(defvar elisp-elsa-compat--in-expansion nil
+  "Non-nil within Elsa's own `macroexpand-all' of an instrumented form.")
+
 (defun elisp-elsa-compat--intern-gensyms (tree)
   "TREE with each uninterned symbol interned under a name of its own.
 Every occurrence of one uninterned symbol becomes the same interned
@@ -238,10 +283,45 @@ stay distinct."
 (defun elisp-elsa-compat--expanded (orig &rest args)
   "Call ORIG, `macroexpand-all', with ARGS; intern gensyms while Elsa expands.
 Only the outermost call's result is changed: a macro that expands
-forms itself still sees its own uninterned symbols."
+forms itself still sees its own uninterned symbols.  The expansion
+runs with `debug-on-error' nil: a compiler macro that fails, such as
+`cl-typep' of a struct type not loaded (`cl-etypecase' in ert.el),
+leaves its form unexpanded instead of entering an Elsa worker's
+debugger, which killed the worker."
   (if elisp-elsa-compat--expanding
-      (let ((elisp-elsa-compat--expanding nil))
+      (let ((elisp-elsa-compat--expanding nil)
+            (elisp-elsa-compat--in-expansion t)
+            (debug-on-error nil))
         (elisp-elsa-compat--intern-gensyms (apply orig args)))
+    (apply orig args)))
+
+(defun elisp-elsa-compat--keep-definition (orig symbol definition &rest args)
+  "Call ORIG, `defalias', with SYMBOL DEFINITION ARGS, unless it clobbers.
+Within Elsa's expansion, `eval-and-compile' and `eval-when-compile'
+evaluate their body: `pcase-defmacro' in pcase.el redefined the real
+`\=`--pcase-macroexpander' with Elsa's edebug-instrumented copy, whose
+body is nil and whose `edebug-enter' has no behaviour, so every later
+backquote pattern failed to expand ((void-function nil)) and its
+variables were free (eas-el analyses dependencies in-process,
+dot-cm8wc).  A defined function is not replaced by such a copy."
+  (let ((fn (if (eq (car-safe definition) 'macro) (cdr definition) definition)))
+    (if (and elisp-elsa-compat--in-expansion
+             (symbolp symbol)
+             (fboundp symbol)
+             (not (autoloadp (symbol-function symbol)))
+             (interpreted-function-p fn)
+             (cl-some (lambda (f) (eq (car-safe f) 'edebug-enter)) (aref fn 1)))
+        symbol
+      (apply orig symbol definition args))))
+
+(defun elisp-elsa-compat--closure-unexpanded (orig &rest args)
+  "Call ORIG, `cconv-make-interpreted-closure', with ARGS, gensyms left alone.
+Emacs 30 macroexpands each interpreted closure's body as it makes the
+closure.  With gensyms interned there, a closure made while Elsa
+expands (a method of a source-loaded Elsa extension calling
+`cl-call-next-method') bound `cl--cnm' and read `cl--cnm-elsa-gensym-1'
+\(eas-el, dot-cm8wc)."
+  (let ((elisp-elsa-compat--expanding nil))
     (apply orig args)))
 
 (defun elisp-elsa-compat--unmarked-head (orig form spec head args scope state)
@@ -263,6 +343,70 @@ arity-checked as the function F or `nth'."
 (defun elisp-elsa-compat--analyse-declare-function (form _scope _state)
   "Analyse the `declare-function' FORM: a declaration, evaluating to nil."
   (oset form type (elsa-type-nil)))
+
+(defun elisp-elsa-compat--analyse-funcall (orig form scope state)
+  "Call ORIG on the `funcall' FORM in SCOPE and STATE, its function unwrapped.
+In a macro expansion the function form is an `elsa--form' marker,
+whose name Elsa took for the function's: the marker is analysed, then
+the invocation uses the form it wraps."
+  (let ((head (elsa-cadr form)))
+    (if (and head (elsa-form-function-call-p head 'elsa--form))
+        (progn
+          (elsa--analyse-form head scope state)
+          (elsa--analyse-function-like-invocation
+           form t (elsa-nth 2 head) (elsa-nthcdr 2 form) scope state))
+      (funcall orig form scope state))))
+
+(defvar elisp-elsa-compat-check-definition-bodies
+  (member (getenv "ELSA_CHECK_DEFINITION_BODIES") '("1" "t" "yes"))
+  "Non-nil to unwrap every named definition in a macro's expansion.
+Otherwise only anonymous and local (`cl-flet', `cl-labels') ones are:
+Elsa reads the body of another (`ert-deftest', `cl-defun') as nil.
+Set with the ELSA_CHECK_DEFINITION_BODIES environment variable.")
+
+;; (elisp-elsa-compat--edebug-definition :: (function (mixed) mixed))
+(defun elisp-elsa-compat--edebug-definition (x)
+  "Return the definition X enters when X is an `edebug-enter' form, else nil.
+That is the name of a definition edebug instrumented, with its data:
+an anonymous or local one, or any with
+`elisp-elsa-compat-check-definition-bodies'."
+  (let ((def (and (eq (car-safe x) 'edebug-enter)
+                  (eq (car-safe (nth 1 x)) 'quote)
+                  (symbolp (cadr (nth 1 x)))
+                  (consp (get (cadr (nth 1 x)) 'edebug))
+                  (cadr (nth 1 x)))))
+    (and def
+         (or elisp-elsa-compat-check-definition-bodies
+             (string-match-p "\\`edebug-anon\\|@cl-flet@" (symbol-name def)))
+         def)))
+
+(defun elisp-elsa-compat--replace-edebug (tree &optional offsets)
+  "Replace edebug instrumentation in TREE with `elsa--form' markers.
+OFFSETS are the buffer positions of the enclosing definition's
+instrumentation points.  Unlike Elsa's own `elsa--replace-edebug',
+every instrumented definition (named local functions too, not only
+`edebug-anon' ones) is unwrapped, with positions from its own offsets
+relative to its own start."
+  (-tree-map-nodes
+   (lambda (x) (and (listp x)
+                    (or (and (eq (car x) 'edebug-after) (numberp (nth 2 x)))
+                        (elisp-elsa-compat--edebug-definition x)
+                        (elsa--improper-list-p x))))
+   (lambda (x)
+     (let ((def (elisp-elsa-compat--edebug-definition x)))
+       (cond
+        ((elsa--improper-list-p x) x)
+        ((and (eq (car x) 'edebug-after) offsets)
+         `(elsa--form ,(aref offsets (nth 2 x))
+                      ,(elisp-elsa-compat--replace-edebug (nth 3 x) offsets)))
+        (def
+         (let* ((data (get def 'edebug))
+                (start (marker-position (nth 0 data))))
+           `(progn
+              ,@(elisp-elsa-compat--replace-edebug
+                 (nthcdr 2 (cadr (nth 3 x)))
+                 (vconcat (mapcar (lambda (o) (+ o start)) (nth 2 data))))))))))
+   tree))
 
 ;;;; Overloads narrowed only for concrete arguments
 
@@ -392,12 +536,41 @@ EXPLAINER is passed on."
   "Non-nil when NAME is a macro's gensym interned by this shim."
   (string-match-p "-elsa-gensym-[0-9]+\\'" (symbol-name name)))
 
-(defun elisp-elsa-compat--bound-var (scope name)
-  "The variable NAME as SCOPE bound it, before assignments and narrowing.
-Falls back to its current binding when SCOPE has no lexical entry."
-  (or (cdr (seq-find (lambda (entry) (and (consp entry) (eq (car entry) 'lexical)))
-                     (gethash name (oref scope vars))))
-      (elsa-scope-get-var scope name)))
+(defun elisp-elsa-compat--binding (scope name)
+  "Return the variable that binds NAME lexically in SCOPE, or nil.
+Its type is the binding's, before any assignment or narrowing."
+  (cdr (seq-find (lambda (entry) (eq (car-safe entry) 'lexical))
+                 (gethash name (oref scope vars)))))
+
+(defun elisp-elsa-compat--writable-binding (orig binding scope state)
+  "Call ORIG with BINDING SCOPE STATE; a constant's value binds writable.
+A let-like BINDING whose initial value is a `defconst' gave its
+variable the constant's readonly type; the variable gets the type the
+readonly type wraps."
+  (let ((var (funcall orig binding scope state)))
+    (when (and var (elsa-readonly-type-p (oref var type)))
+      (oset var type (oref (oref var type) type)))
+    var))
+
+(defun elisp-elsa-compat--assignable-type (type)
+  "Return the type a value assigned to a variable of TYPE must match.
+TYPE unwrapped from const, nil and t widened to mixed (flags and
+accumulators start so) and a number type to number."
+  (let ((type (if (elsa-const-type-p type) (oref type type) type)))
+    (cond
+     ((or (elsa-type-nil-p type) (elsa-type-t-p type)) (elsa-type-mixed))
+     ((cl-typep type 'elsa-type-number) (elsa-type-number))
+     (t type))))
+
+(defun elisp-elsa-compat--lexical-accepts-p (binding var val)
+  "Non-nil when the lexical variable VAR, bound as BINDING, may be set to VAL.
+That is when `elisp-elsa-compat--assignable-type' of BINDING's or VAR's
+type accepts VAL, or VAL could ever be assigned to BINDING's (as an
+argument is checked: a mixed value could)."
+  (let ((bound-type (elisp-elsa-compat--assignable-type (elsa-get-type binding))))
+    (or (elsa-type-accept bound-type val)
+        (elsa-type-accept (elisp-elsa-compat--assignable-type (elsa-get-type var)) val)
+        (not (trinary-false-p (elsa-type-could-assign-p bound-type (elsa-get-type val)))))))
 
 (defconst elisp-elsa-compat--kinds
   '(number symbol string (cons mixed mixed) (vector mixed) hash-table marker
@@ -443,8 +616,9 @@ to mixed."
 (defun elisp-elsa-compat--analyse-setq (form scope state)
   "Analyse the `setq' FORM in SCOPE and STATE.
 As Elsa's own, except that each value is also checked against the type
-its variable was bound with (either check accepting it suffices), and
-gensym variables are not checked."
+its variable was bound with (either check accepting it suffices, or for
+a lexical variable `elisp-elsa-compat--lexical-accepts-p'), and gensym
+variables are not checked."
   (let* ((args (elsa-cdr form))
          (assignments (-partition 2 args)))
     (-each assignments
@@ -453,7 +627,8 @@ gensym variables are not checked."
                (val (cadr assignment))
                (name (elsa-get-name place))
                (var (elsa-scope-get-var scope place))
-               (bound (and var (elisp-elsa-compat--bound-var scope name)))
+               (binding (and var (elisp-elsa-compat--binding scope name)))
+               (bound (and var (or binding var)))
                (special-var (elsa-state-get-defvar state name))
                (special-var-type (and special-var (elsa-get-type special-var))))
           (elsa--analyse-form val scope state)
@@ -474,7 +649,9 @@ gensym variables are not checked."
                     (symbol-name name)))
               (let ((var-type (elisp-elsa-compat--widen type)))
                 (unless (or (elsa-type-accept var-type val)
-                            (elisp-elsa-compat--elsa-accepts-p var val))
+                            (elisp-elsa-compat--elsa-accepts-p var val)
+                            (and binding
+                                 (elisp-elsa-compat--lexical-accepts-p binding var val)))
                   (elsa-state-add-message state
                     (elsa-make-error place
                       (elsa-with-temp-explainer explainer
@@ -540,20 +717,115 @@ Every predicate shares it, so it holds only the last one loaded."
     (when (slot-boundp bool 'predicates)
       (slot-makeunbound bool 'predicates))))
 
+(cl-defmethod make-instance ((class (subclass elsa-type-bool)) &rest slots)
+  "Make an instance of CLASS with SLOTS, a fresh one for a type predicate.
+Without :predicates in SLOTS this is the shared bool singleton; with
+it, a copy of that singleton holding its own predicate, so declaring
+one type predicate no longer changes every other bool type."
+  (if (not (plist-member slots :predicates))
+      (cl-call-next-method)
+    (let ((bool (copy-sequence (cl-call-next-method class))))
+      (oset bool predicates (plist-get slots :predicates))
+      bool)))
+
+(defconst elisp-elsa-compat--predicate-declarations
+  '("elsa-typed-builtin" "elsa-typed-subr")
+  "Elsa's libraries declaring type predicates, loaded again once fixed.")
+
+(defun elisp-elsa-compat--reset-bool ()
+  "Unset the shared bool's predicate and declare Elsa's predicates again."
+  (let ((bool (elsa-type-bool)))
+    (when (slot-boundp bool 'predicates)
+      (slot-makeunbound bool 'predicates)
+      (dolist (lib elisp-elsa-compat--predicate-declarations)
+        (load lib nil t)))))
+
+;;;; A defstruct annotated as a class
+
+(defun elisp-elsa-compat--struct-named (type)
+  "Return TYPE as a struct type when it is a class type naming a defstruct.
+That is a `(class NAME)' where NAME is a `cl-defstruct' and no
+`defclass'; otherwise nil."
+  (let ((name (and (elsa-class-type-p type) (oref type name))))
+    (and name
+         (get name 'elsa-defstruct)
+         (not (get name 'elsa-defclass))
+         (elsa-struct-type :name name))))
+
+(cl-defmethod elsa-type-accept ((this elsa-struct-type) (other elsa-class-type)
+                                &optional explainer)
+  "THIS accepts OTHER, a `(class NAME)' of a defstruct NAME, as `(struct NAME)'.
+Elsa's own annotations type `trinary', a `cl-defstruct', as (class
+trinary) (`elsa-state-get-reachability'), while a slot or argument of
+type `trinary' is (struct trinary)."
+  (let ((struct (elisp-elsa-compat--struct-named other)))
+    (if struct
+        (elsa-type-accept this struct explainer)
+      (cl-call-next-method))))
+
+(cl-defmethod elsa-type-accept ((this elsa-class-type) (other elsa-struct-type)
+                                &optional explainer)
+  "THIS, a `(class NAME)' of a defstruct NAME, accepts OTHER as `(struct NAME)'."
+  (let ((struct (elisp-elsa-compat--struct-named this)))
+    (if struct
+        (elsa-type-accept struct other explainer)
+      (cl-call-next-method))))
+
+;;;; Closures
+
+(defun elisp-elsa-compat--as-closure (scope analyse)
+  "Call ANALYSE, the analysis of a function body, as a closure's in SCOPE.
+In the body, a variable bound to nil is mixed; assignments in the
+body do not reach the enclosing flow."
+  (elsa-save-scope scope
+    (maphash
+     (lambda (name _)
+       (let ((binding (elisp-elsa-compat--binding scope name)))
+         (when (and binding (elsa-type-nil-p (elsa-get-type binding)))
+           (elsa-scope-assign-var scope
+             (elsa-variable :name name :type (elsa-type-mixed))))))
+     (oref scope vars))
+    (funcall analyse)))
+
+(defun elisp-elsa-compat--analyse-lambda (orig form scope state)
+  "Call ORIG on the `lambda' FORM in SCOPE and STATE as a closure."
+  (elisp-elsa-compat--as-closure scope (lambda () (funcall orig form scope state))))
+
+(defun elisp-elsa-compat--analyse-local-function (orig name args body form scope state)
+  "Call ORIG on definition NAME ARGS BODY FORM in SCOPE and STATE.
+A local function (`cl-labels', `cl-flet'), analysed as a definition
+inside a scope with lexical bindings, is analysed as a closure; a
+top-level definition as Elsa does."
+  (let ((local nil))
+    (maphash (lambda (_ stack)
+               (when (assq 'lexical (seq-filter #'consp stack)) (setq local t)))
+             (oref scope vars))
+    (if local
+        (elisp-elsa-compat--as-closure
+         scope (lambda () (funcall orig name args body form scope state)))
+      (funcall orig name args body form scope state))))
+
+;;;; Worker errors
+
 (defconst elisp-elsa-compat-backtrace-max 4000
-  "Characters of a worker's backtrace kept in its error report.")
+  "Characters of a worker's error kept in its report.")
 
 (defun elisp-elsa-compat--bounded-debugger (orig &rest args)
-  "Call ORIG, Elsa's worker debugger, with ARGS, printing bounded.
-Its report is cut to `elisp-elsa-compat-backtrace-max' characters."
-  (let ((report (catch 'elsa-debugger-continue
-                  (let ((print-length 8) (print-level 3) (print-circle t))
-                    (apply orig args)))))
+  "Report a worker failure from ARGS without its backtrace.
+ORIG, Elsa's worker debugger, is not called: formatting its frames
+could allocate gigabytes for cyclic EIEIO types before the report
+could be cut.  The error in ARGS is printed with bounds and cut to
+`elisp-elsa-compat-backtrace-max' characters."
+  (ignore orig)
+  (let* ((err (and (eq (car args) 'error) (nth 1 args)))
+         (text (let ((print-length 8) (print-level 3) (print-circle t))
+                 (condition-case nil
+                     (if err (error-message-string err) (format "%S" args))
+                   (error "unprintable error")))))
     (throw 'elsa-debugger-continue
-           (if (and (eq (car-safe report) 'failed) (stringp (nth 1 report))
-                    (> (length (nth 1 report)) elisp-elsa-compat-backtrace-max))
-               (list 'failed (substring (nth 1 report) 0 elisp-elsa-compat-backtrace-max))
-             report))))
+           (list 'failed
+                 (concat (truncate-string-to-width text elisp-elsa-compat-backtrace-max)
+                         "\nElsa worker failed; detailed backtrace omitted.")))))
 
 (defun elisp-elsa-compat--install ()
   "Install the analysis fixes in this process."
@@ -564,6 +836,8 @@ Its report is cut to `elisp-elsa-compat-backtrace-max' characters."
   (advice-add 'elsa--check-argument-for-index :around #'elisp-elsa-compat--check-argument)
   (advice-add 'elsa--macroexpand-form :around #'elisp-elsa-compat--macroexpand-form)
   (advice-add 'macroexpand-all :around #'elisp-elsa-compat--expanded)
+  (advice-add 'cconv-make-interpreted-closure :around #'elisp-elsa-compat--closure-unexpanded)
+  (advice-add 'defalias :around #'elisp-elsa-compat--keep-definition)
   (advice-add 'elsa-scope-protect :after #'elisp-elsa-compat--protect)
   (advice-add 'elsa-scope-unassign :before #'elisp-elsa-compat--unassign)
   (advice-add 'elsa--analyse:and :around #'elisp-elsa-compat--keep-assignments)
@@ -577,7 +851,15 @@ Its report is cut to `elisp-elsa-compat-backtrace-max' characters."
   (advice-add 'elsa--analyse:null :around #'elisp-elsa-compat--argless-not)
   (advice-add 'elsa-process-file :filter-args #'elisp-elsa-compat--absolute-file)
   (advice-add 'elsa--autoload-types :before #'elisp-elsa-compat--inherit-declarations)
-  (advice-add 'elsa--worker-debugger :around #'elisp-elsa-compat--bounded-debugger))
+  (advice-add 'elsa--worker-debugger :around #'elisp-elsa-compat--bounded-debugger)
+  (advice-add 'elsa--replace-edebug :override #'elisp-elsa-compat--replace-edebug)
+  (advice-add 'elsa--analyse-variable-from-binding :around
+              #'elisp-elsa-compat--writable-binding)
+  (advice-add 'elsa--analyse:lambda :around #'elisp-elsa-compat--analyse-lambda)
+  (advice-add 'elsa--analyse-defun-like-form :around
+              #'elisp-elsa-compat--analyse-local-function)
+  (advice-add 'elsa--analyse:funcall :around #'elisp-elsa-compat--analyse-funcall)
+  (elisp-elsa-compat--reset-bool))
 
 (defun elisp-elsa-compat--wrap-worker (worker)
   "Return WORKER wrapped so the child loads this file first.
@@ -718,7 +1000,11 @@ WORKERS-STATE and ARGS pass through."
       (let ((proc (nth worker-id (reverse elisp-elsa-compat--workers))))
         (when (and proc (async-message-p result))
           (if (equal (plist-get result :ack) "error")
-              (let ((trace (format "%s" (plist-get result :error))))
+              ;; Elsa's worker error may contain cyclic EIEIO type objects.
+              ;; Formatting one without print bounds can allocate gigabytes
+              ;; while reporting the original worker failure.
+              (let* ((print-length 12) (print-level 4) (print-circle t)
+                     (trace (format "%s" (plist-get result :error))))
                 (elisp-elsa-compat--say "Elsa worker backtrace:\n%s" trace)
                 (elisp-elsa-compat--die
                  proc (concat "worker error: "
