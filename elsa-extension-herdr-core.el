@@ -61,10 +61,6 @@
     (elsa--analyse-form variable scope state))
   (oset form type (elsa-type-nil)))
 
-(defun elsa--analyse:vui-defcomponent (form _scope _state)
-  "Use the declared component signature for VUI component FORM."
-  (oset form type (elsa-type-nil)))
-
 (defun elsa--analyse:declare-function (form _scope _state)
   "Ignore declaration-only FORM after its types were checked at call sites."
   (oset form type (elsa-type-nil)))

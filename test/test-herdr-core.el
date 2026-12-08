@@ -73,8 +73,7 @@
          (herdr-core-group-by nil)
          (herdr-core-sort-predicate #'herdr-core-sort-by-attention)
          (herdr-core-labelled-only nil)
-         (herdr-core-status-change-functions nil)
-         (vui-render-delay nil))
+         (herdr-core-status-change-functions nil))
      (unwind-protect (progn ,@body)
        (when herdr-core--refresh-timer (cancel-timer herdr-core--refresh-timer))
        (herdr-core-stop))))
@@ -92,85 +91,30 @@
 
 ;;;; Hidden renders and the list cache
 
-(defun test-herdr-core--agents-buffer ()
-  "Create and return a clean herdr agents buffer for refresh tests."
-  (let ((buf (get-buffer-create herdr-core--agents-buffer-name)))
-    (with-current-buffer buf
-      (herdr-core-agents-mode)
-      (setq herdr-core--agents-dirty nil))
-    buf))
-
 (defun test-herdr-core--visible-count ()
   "How many terminals pass `herdr-core--visible-p': one filter pass's calls."
   (let ((n 0))
     (maphash (lambda (_ r) (when (herdr-core--visible-p r) (setq n (1+ n)))) herdr-core--terminals)
     n))
 
-(ert-deftest herdr-core-refresh-defers-hidden-agents-render-until-shown-once ()
-  "A refresh of a hidden list only marks it dirty; showing it renders once, as Emacs
-calls the buffer-local `window-buffer-change-functions' (with the window)."
-  (test-herdr-core--fresh
-    (test-herdr-core--load-snapshot)
-    (let ((buf (test-herdr-core--agents-buffer))
-          (other (get-buffer-create " *herdr-core-test-other*"))
-          (window (selected-window))
-          (renders 0))
-      (let ((count (lambda (&rest _) (setq renders (1+ renders)))))
-        (unwind-protect
-            (progn
-              (advice-add 'herdr-core--agents-render :after count)
-              (set-window-buffer window other)
-              (should-not (get-buffer-window buf t))
-              (herdr-core--refresh)
-              (should (= renders 0))
-              (should (buffer-local-value 'herdr-core--agents-dirty buf))
-              (apply #'test-herdr-core--feed (test-herdr-core--lines "changes.jsonl"))
-              (herdr-core--refresh)
-              (herdr-core--refresh)
-              (should (= renders 0))
-              (should (memq #'herdr-core--window-buffer-changed
-                            (buffer-local-value 'window-buffer-change-functions buf)))
-              (set-window-buffer window buf)
-              (with-current-buffer buf
-                (run-hook-with-args 'window-buffer-change-functions (selected-window)))
-              (should (= renders 1))
-              (should-not (buffer-local-value 'herdr-core--agents-dirty buf))
-              ;; The newest data: orion/t2 turned blocked in changes.jsonl.
-              (with-current-buffer buf
-                (should (equal (test-herdr-core--first-agent) "orion/t2")))
-              (with-current-buffer buf
-                (run-hook-with-args 'window-buffer-change-functions (selected-window)))
-              (should (= renders 1))
-              ;; Shown: a refresh renders at once.
-              (herdr-core--refresh)
-              (should (= renders 2)))
-          (advice-remove 'herdr-core--agents-render count)
-          (set-window-buffer window other)
-          (kill-buffer other)
-          (when (buffer-live-p buf) (kill-buffer buf)))))))
-
 (ert-deftest herdr-core-event-refresh-and-mode-line-run-one-filter-pass ()
-  "An event, the refresh after it and three mode-line segments filter the terminals once.
+  "An event, the refresh after it (a list UI on `herdr-core-refresh-hook' reading
+`herdr-core-list') and three mode-line segments filter the terminals once.
 The event itself asks the filters about its own terminal, before and after."
   (test-herdr-core--fresh
     (let* ((calls 0)
            (herdr-core-filter-functions (list (lambda (_) (setq calls (1+ calls)) t)))
            (herdr-core-mode-line-statuses '("blocked"))
-           (buf nil))
+           (herdr-core-refresh-hook (list (lambda () (herdr-core-list)))))
       (test-herdr-core--load-snapshot)
-      (setq buf (test-herdr-core--agents-buffer))
-      (unwind-protect
-          (progn
-            (set-window-buffer (selected-window) buf)
-            (herdr-core-list)
-            (setq calls 0)
-            (test-herdr-core--feed (car (test-herdr-core--lines "changes.jsonl")))
-            (herdr-core--refresh)
-            (dotimes (_ 3) (should (stringp (herdr-core-mode-line-segment))))
-            (should (> (test-herdr-core--visible-count) 0))
-            (should (= calls (+ 2 (test-herdr-core--visible-count))))
-            (should (= (herdr-core-count '("blocked")) 2)))
-        (when (buffer-live-p buf) (kill-buffer buf))))))
+      (herdr-core-list)
+      (setq calls 0)
+      (test-herdr-core--feed (car (test-herdr-core--lines "changes.jsonl")))
+      (herdr-core--refresh)
+      (dotimes (_ 3) (should (stringp (herdr-core-mode-line-segment))))
+      (should (> (test-herdr-core--visible-count) 0))
+      (should (= calls (+ 2 (test-herdr-core--visible-count))))
+      (should (= (herdr-core-count '("blocked")) 2)))))
 
 (ert-deftest herdr-core-list-cache-follows-terminals-filters-and-sort ()
   "The list is computed afresh when the terminals, the filter functions or the
@@ -292,6 +236,9 @@ the snapshot; read: a screen; server start: clears DIR/down."
     (pop-to-buffer buffer action)
     buffer))
 
+(defvar test-herdr-core-kill-buffer-names nil
+  "Extra buffer names `test-herdr-core--with-fake' kills afterwards (a UI's own).")
+
 (defmacro test-herdr-core--with-fake (dir &rest body)
   "Run BODY with fresh state against a fake hc and launcher in a new DIR."
   (declare (indent 1))
@@ -305,7 +252,7 @@ the snapshot; read: a screen; server start: clears DIR/down."
        (unwind-protect (progn ,@body)
          (dolist (b (buffer-list))
            (when (or (buffer-local-value 'herdr-core--attached-address b)
-                     (member (buffer-name b) (list herdr-core--agents-buffer-name herdr-core--buffer-name)))
+                     (member (buffer-name b) (cons herdr-core--buffer-name test-herdr-core-kill-buffer-names)))
              (let ((kill-buffer-query-functions nil)) (kill-buffer b))))
          (dolist (p (process-list))
            (when (string-prefix-p "herdr-core-" (process-name p)) (delete-process p)))
@@ -545,62 +492,6 @@ layer's golden table says; an unlabelled one keeps its address; a clash gets <N>
     (herdr-core-toggle)
     (should-not (eq (window-buffer (selected-window)) (get-buffer herdr-core--buffer-name)))))
 
-(defun test-herdr-core--first-agent ()
-  "Move to the list's first agent line; return its address."
-  (goto-char (point-min))
-  (herdr-core--skip-header 1)
-  (herdr-core--list-address))
-
-(ert-deftest herdr-core-agents-list-buffer-and-keys ()
-  "herdr-core-agents follows the fake hc's stream in a vuistack table; its keys call hc."
-  (test-herdr-core--with-fake dir
-    (herdr-core-agents)
-    (should (test-herdr-core--wait
-             (lambda () (with-current-buffer herdr-core--agents-buffer-name
-                          (test-herdr-core--first-agent)))))
-    (with-current-buffer herdr-core--agents-buffer-name
-      (should (derived-mode-p 'vui-mode))
-      (should (equal (test-herdr-core--first-agent) "quasar/t4"))
-      (should (eq (get-text-property (point) 'vuistack-table-id) herdr-core--table-id))
-      (should (string-match-p "blocked:permission +juniper · job-b - Fix the fleet +claude +quasar +juniper +quasar/t4"
-                              (buffer-substring (point) (line-end-position))))
-      (let ((text (buffer-string)))
-        (dolist (want '("local" "orion" "quasar" "job-p-a1"))
-          (should (string-match-p (concat " " want " ") text))))
-      (forward-line 2)
-      (should (equal (herdr-core--list-address) "t1"))
-      (herdr-core-agents-next-blocked)
-      (should (equal (herdr-core--list-address) "quasar/t4"))
-      (forward-line 3)
-      (should (equal (herdr-core--list-address) "orion/t2"))
-      (herdr-core-agents-observe)
-      (set-buffer herdr-core--agents-buffer-name)
-      (herdr-core-agents-send "hello there")
-      (herdr-core-agents-read)
-      (set-buffer herdr-core--agents-buffer-name)
-      (herdr-core-agents-show)
-      (set-buffer herdr-core--agents-buffer-name)
-      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Address")))
-        (herdr-core-agents-sort))
-      (should (equal (test-herdr-core--first-agent) "job-p-a1/t1"))
-      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) herdr-core--attention-sort-label)))
-        (herdr-core-agents-sort))
-      (should (equal (test-herdr-core--first-agent) "quasar/t4")))
-    (should (equal (mapcar (lambda (o) (nth 2 o)) (reverse test-herdr-core--opened))
-                   '(("attach" "--observe" "orion/t2") ("attach" "orion/t2"))))
-    (should (test-herdr-core--wait (lambda () (string-match-p "^send orion/t2 hello there$" (test-herdr-core--log dir)))))
-    (should (test-herdr-core--wait (lambda () (get-buffer "*hc read: tidepool · tidepool-pm*"))))
-    ;; Changes arrive pushed: the list redraws.
-    (apply #'test-herdr-core--feed (test-herdr-core--lines "changes.jsonl"))
-    (set-window-buffer (selected-window) (get-buffer herdr-core--agents-buffer-name))
-    (herdr-core--refresh)
-    (with-current-buffer herdr-core--agents-buffer-name
-      (should (equal (test-herdr-core--first-agent) "orion/t2"))
-      (should (string-match-p "job-q-a1" (buffer-string)))
-      (should-not (string-match-p "job-p-a1" (buffer-string))))
-    (kill-buffer herdr-core--agents-buffer-name)
-    (should-not (process-live-p herdr-core--process))))
-
 (ert-deftest herdr-core-mode-line-notify-and-reconnect ()
   "The mode adds its segment and starts the stream; a blocked agent
 notifies; a dropped stream restarts."
@@ -661,9 +552,9 @@ notifies; a dropped stream restarts."
           '(("HOME" . ".") ("XDG_RUNTIME_DIR" . "run") ("XDG_STATE_HOME" . "state")
             ("XDG_CONFIG_HOME" . "cfg") ("XDG_DATA_HOME" . "data"))))
 
-(ert-deftest herdr-core-live-pod-agent-in-the-list-and-picker ()
+(ert-deftest herdr-core-live-pod-agent-in-the-state-and-picker ()
   "A real core: a labelled, blocked pod agent and a local one show in
-herdr-core-agents and the picker when the pod's machine joins, and go when it leaves."
+the state and the picker when the pod's machine joins, and go when it leaves."
   (let ((bin (test-herdr-core--hc-bin)))
     (skip-unless bin)
     (let* (;; Short: a core's socket path must fit macOS's 104 bytes ($TMPDIR is /var/folders/...).
@@ -701,7 +592,7 @@ herdr-core-agents and the picker when the pod's machine joins, and go when it le
                        "printf '\\033]7501;state=blocked:kind=permission:app=claude\\033\\\\'; sleep 600")
               (funcall hc nil "server" "start" "--json")
               (funcall hc nil "run" "--bg" "--no-parent" "--name" "here" "--" "sleep" "600")
-              (herdr-core-agents)
+              (herdr-core-start)
               (let ((added (funcall hc nil "machine" "add" "--temp" "--name" "job-p-a1" "--via"
                                     (concat "env -u HC_SESSION " (string-join pod-env " ") " sh -c")
                                     "--json")))
@@ -709,11 +600,6 @@ herdr-core-agents and the picker when the pod's machine joins, and go when it le
               (should (test-herdr-core--wait
                        (lambda () (equal (test-herdr-core--addresses) '("job-p-a1/t1" "t1"))) 20))
               (should (test-herdr-core--wait (lambda () (= (herdr-core-blocked-count) 1)) 10))
-              (should (test-herdr-core--wait
-                       (lambda () (with-current-buffer herdr-core--agents-buffer-name
-                                    (string-match-p "blocked:permission +juniper · job-p - Pod work +claude +job-p-a1 +juniper +job-p-a1/t1"
-                                                    (buffer-string))))
-                       5))
               (let (seen)
                 (cl-letf (((symbol-function 'completing-read)
                            (lambda (_p collection &rest _)
@@ -727,7 +613,6 @@ herdr-core-agents and the picker when the pod's machine joins, and go when it le
                 (should (zerop (car read))))
               (funcall hc nil "machine" "rm" "job-p-a1" "--json")
               (should (test-herdr-core--wait (lambda () (equal (test-herdr-core--addresses) '("t1"))) 20)))
-          (when (get-buffer herdr-core--agents-buffer-name) (kill-buffer herdr-core--agents-buffer-name))
           (herdr-core-stop)
           (funcall hc nil "server" "stop")
           (funcall hc pod-env "server" "stop")

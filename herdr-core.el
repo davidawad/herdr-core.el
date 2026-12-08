@@ -4,7 +4,7 @@
 
 ;; Author: Ngoc Nguyen, David Awad <me@davidaw.ad>
 ;; Version: 0.4.0
-;; Package-Requires: ((emacs "30.1") (transient "0.4") (vui "1.4") (vuistack-table "0.2"))
+;; Package-Requires: ((emacs "30.1") (transient "0.4"))
 ;; Keywords: terminals, tools
 ;; URL: https://gitlab.com/davidawad/herdr-core.el
 ;; SPDX-License-Identifier: GPL-3.0-or-later
@@ -35,7 +35,8 @@
 ;; GPL-3.0-or-later), ported to talk to hc instead of the herdr TUI.
 ;;
 ;; Seeing agents
-;;   `herdr-core-agents'          live list (a vuistack-table), grouped and sorted as you like
+;;   `herdr-core-agents'          the agents: `herdr-core-list-function' (the picker, or
+;;                                a list UI built on this package)
 ;;   `herdr-core-mode'            event stream, mode-line count, notifications
 ;;   `herdr-core-menu'            transient menu of everything below
 ;; Switching
@@ -75,13 +76,10 @@
 (require 'subr-x)
 (require 'transient)
 (require 'vc-git)
-(require 'vui)
-(require 'vuistack-table)
 
 (declare-function ghostel-exec "ghostel" (buffer program &optional args identity))
 (declare-function ghostel-mode "ghostel" ())
 (declare-function term-exec "term" (buffer name command startfile switches))
-(declare-function evil-local-set-key "evil-core" (state key def))
 (declare-function term-mode "term" ())
 (declare-function term-char-mode "term" ())
 (declare-function notifications-notify "notifications" (&rest params))
@@ -111,7 +109,7 @@
   :group 'herdr-core)
 
 (defgroup herdr-core-list nil
-  "The agent list buffer: columns, sorting, grouping."
+  "Ordering and grouping agents, and the command that lists them."
   :group 'herdr-core)
 
 (defgroup herdr-core-picker nil
@@ -223,9 +221,19 @@ Nil polls only `hc ls', one call however many terminals there are."
   :type 'hook
   :group 'herdr-core-events)
 
+;; (herdr-core-wanted-functions :: mixed)
+(defcustom herdr-core-wanted-functions nil
+  "Functions of no argument that keep hc followed.
+The event stream (or polling) runs while `herdr-core-mode' is on or one
+of these returns non-nil: a list UI built on herdr-core returns non-nil
+while its buffer lives, and calls `herdr-core-start' when it opens."
+  :type 'hook
+  :group 'herdr-core-events)
+
 ;; (herdr-core-refresh-hook :: mixed)
 (defcustom herdr-core-refresh-hook nil
-  "Hook run after the list buffer, buffer names and mode line are redrawn."
+  "Hook run after a burst of changes: buffer names, read buffers and mode line are redrawn.
+A list UI built on herdr-core redraws itself from here."
   :type 'hook
   :group 'herdr-core-events)
 
@@ -329,34 +337,22 @@ pod, command (a --via machine) or ssh."
   :type 'function
   :group 'herdr-core-agents)
 
-;;; List
+;;; Ordering, grouping and listing
 
-;; (herdr-core-list-columns :: mixed)
-(defcustom herdr-core-list-columns
-  '(("Status" 9 herdr-core-column-status)
-    ("Session" 44 herdr-core-column-name)
-    ("Kind" 8 herdr-core-column-kind)
-    ("Machine" 16 herdr-core-column-machine)
-    ("Space" 14 herdr-core-column-space)
-    ("Address" 0 herdr-core-column-address))
-  "Columns of the agent list table: (TITLE WIDTH FUNCTION [PROPS]).
-FUNCTION gets the agent alist and returns the cell's string.  Built in,
-each `herdr-core-column-' and: status, glyph, name, kind, machine,
-space, tab, cwd, message, age, address.  WIDTH is the column's least
-width; it grows to its widest cell, up to `vuistack-table-max-auto-width'.
-PROPS, a plist of `vuistack-table' column keys (:hidden t,
-:sort-fn, :aggregation, :action ...), goes into the column spec."
-  :type '(repeat (choice (list (string :tag "Title") (natnum :tag "Width") (function :tag "Cell"))
-                         (list (string :tag "Title") (natnum :tag "Width") (function :tag "Cell")
-                               (plist :tag "vuistack-table column keys"))))
+;; (herdr-core-list-function :: mixed)
+(defcustom herdr-core-list-function #'herdr-core-switch-agent
+  "Command `herdr-core-agents' runs to show the agents.
+The menu's and the command map's `l', a click on the mode-line count and
+the header line's +N run it.  The default is the picker; a list UI built
+on herdr-core (a table, a board) names its own command here."
+  :type '(choice (const :tag "Picker" herdr-core-switch-agent)
+                 (const :tag "*herdr-core* (hc's picker)" herdr-core)
+                 function)
   :group 'herdr-core-list)
 
 ;; (herdr-core-sort-predicate :: mixed)
 (defcustom herdr-core-sort-predicate #'herdr-core-sort-by-attention
-  "Predicate of two agents ordering every list, picker and cycle.
-In the list table, attention is the default multi-sort (attention, then
-most recent change) and most recent the change column, sorted descending;
-any other predicate orders the rows the table starts from."
+  "Predicate of two agents ordering every list, picker and cycle."
   :type '(choice (const :tag "Attention, then most recent" herdr-core-sort-by-attention)
                  (const :tag "Most recent change" herdr-core-sort-by-recent)
                  (const :tag "Name" herdr-core-sort-by-name)
@@ -367,10 +363,9 @@ any other predicate orders the rows the table starts from."
 
 ;; (herdr-core-group-by :: mixed)
 (defcustom herdr-core-group-by nil
-  "What the agent list (and picker) groups by.
+  "What the agents are grouped by, in the picker and in a list UI.
 nil: no groups; `machine', `space', `tab', `kind', `status'; (label KEY):
-that label; or a function of an agent returning its group name.  In the
-list it is the table's grouping, on a group column of its own."
+that label; or a function of an agent returning its group name."
   :type '(choice (const :tag "No groups" nil)
                  (const machine) (const space) (const tab) (const kind) (const status)
                  (list :tag "Label" (const label) string)
@@ -381,54 +376,6 @@ list it is the table's grouping, on a group column of its own."
 (defcustom herdr-core-group-order 'first
   "Order of groups: `first' by their first agent (attention), `name' by name."
   :type '(choice (const :tag "By first agent" first) (const :tag "By name" name))
-  :group 'herdr-core-list)
-
-;; (herdr-core-group-header-function :: mixed)
-(defcustom herdr-core-group-header-function #'herdr-core-group-header
-  "Function of (GROUP AGENTS) returning the text of a group's row.
-The table adds the count of agents after it, and the status columns
-count the agents needing attention."
-  :type 'function
-  :group 'herdr-core-list)
-
-;; (herdr-core-list-page-size :: mixed)
-(defcustom herdr-core-list-page-size nil
-  "Agents per page of the list table, or nil for one page."
-  :type '(choice (const :tag "One page" nil) natnum)
-  :group 'herdr-core-list)
-
-;; (herdr-core-list-table-props :: mixed)
-(defcustom herdr-core-list-table-props '(:zebra t)
-  "Extra `vuistack-table' props of the agent list, a plist.
-Each key here replaces the list's own (:zebra, :page-size, :empty,
-:sticky-header ...), except :id, :columns, :rows and :row-id, which the
-list needs and always sets itself."
-  :type '(plist :tag "vuistack-table props")
-  :group 'herdr-core-list)
-
-;; (herdr-core-list-summary-function :: mixed)
-(defcustom herdr-core-list-summary-function #'herdr-core-list-summary
-  "Function of the listed AGENTS returning the list's summary line, or nil.
-The line shows above the table; a nil function or result shows none."
-  :type '(choice (const :tag "No summary line" nil) function)
-  :group 'herdr-core-list)
-
-;; (herdr-core-agents-evil-keys :: mixed)
-(defcustom herdr-core-agents-evil-keys t
-  "Non-nil: the list's keys win in Evil's normal and motion states.
-Evil owns RET and the letters there, so without this RET runs
-`evil-ret' and `a' does nothing.  Keys in
-`herdr-core-agents-evil-skip-keys' stay Evil's."
-  :type 'boolean
-  :group 'herdr-core-list)
-
-;; (herdr-core-agents-evil-skip-keys :: mixed)
-(defcustom herdr-core-agents-evil-skip-keys '("g" "G" "A" "R" "h" "j" "k" "l")
-  "Keys of the list the Evil bindings leave alone (as `kbd' strings).
-By default the board-motion keys (g top, G bottom, A end of line,
-R reload) and the hjkl motions.  `k' (kill) stays on the mode map,
-so it still kills in Emacs state (C-z k)."
-  :type '(repeat string)
   :group 'herdr-core-list)
 
 ;;; Picker
@@ -460,6 +407,15 @@ nil groups nothing, else a value as in `herdr-core-group-by'."
   "What `herdr-core-next-agent' and `herdr-core-previous-agent' cycle through:
 `all' agents, or those on the current agent's `machine', `space' or `tab'."
   :type '(choice (const all) (const machine) (const space) (const tab))
+  :group 'herdr-core-picker)
+
+;; (herdr-core-current-address-functions :: mixed)
+(defcustom herdr-core-current-address-functions nil
+  "Functions of no argument returning the agent address the current buffer stands for.
+Asked, first non-nil wins, when the buffer is not an attach or read
+buffer: a list UI built on herdr-core returns its row's address, so
+cycling and the scoped commands start from that agent."
+  :type 'hook
   :group 'herdr-core-picker)
 
 ;;; Display
@@ -768,8 +724,6 @@ D-Bus), clicking which shows the agent; `message' is the quiet choice."
   "Idle agents." :group 'herdr-core-faces)
 (defface herdr-core-status-unknown '((t :inherit shadow))
   "Terminals that report no status." :group 'herdr-core-faces)
-(defface herdr-core-group-header '((t :inherit bold :extend t))
-  "Group header lines in the agent list." :group 'herdr-core-faces)
 (defface herdr-core-mode-line '((t :inherit warning))
   "The mode-line segment." :group 'herdr-core-faces)
 (defface herdr-core-header-current '((t :inverse-video t))
@@ -885,8 +839,6 @@ DESCRIPTION is a string or a function returning one."
 
 ;; (herdr-core--buffer-name :: mixed)
 (defconst herdr-core--buffer-name "*herdr-core*")
-;; (herdr-core--agents-buffer-name :: mixed)
-(defconst herdr-core--agents-buffer-name "*herdr-core-agents*")
 
 ;; (herdr-core--terminals :: mixed)
 (defvar herdr-core--terminals (make-hash-table :test 'equal)
@@ -925,10 +877,6 @@ joined once, when its newline arrives, not once per read.")
 (defvar herdr-core--error-notified nil)
 ;; (herdr-core--machines :: mixed)
 (defvar herdr-core--machines nil "`hc machine ls' entries, or nil before the first.")
-
-;; (herdr-core--agents :: mixed)
-(defvar-local herdr-core--agents nil
-  "Agents currently shown in the list buffer, sorted.")
 
 ;; (herdr-core--attached-address :: mixed)
 (defvar-local herdr-core--attached-address nil
@@ -1168,14 +1116,6 @@ list; each call returns a fresh list (of shared agent alists)."
     (concat (format "%d agent%s" n (if (= n 1) "" "s"))
             (if (> b 0) (format ", %d blocked" b) ""))))
 
-;; (herdr-core-group-header :: (function (mixed mixed) mixed))
-(defun herdr-core-group-header (group _agents)
-  "Default group row text: GROUP, and its machine kind under machine grouping."  (cl-check-type group mixed)
-
-  (if (eq herdr-core-group-by 'machine)
-      (format "%s · %s" group (herdr-core--machine-kind-of group))
-    (format "%s" group)))
-
 ;;; The event stream
 
 ;; (herdr-core--statuses :: (function () mixed))
@@ -1342,8 +1282,9 @@ Runs `herdr-core-status-change-functions' for each agent whose status changed." 
 
 ;; (herdr-core--wanted-p :: (function () mixed))
 (defun herdr-core--wanted-p ()
-  "Non-nil while something shows the state: the mode or the list buffer."
-  (or (bound-and-true-p herdr-core-mode) (get-buffer herdr-core--agents-buffer-name)))
+  "Non-nil while something shows the state: the mode, or `herdr-core-wanted-functions'."
+  (or (bound-and-true-p herdr-core-mode)
+      (run-hook-with-args-until-success 'herdr-core-wanted-functions)))
 
 ;; (herdr-core--sentinel :: (function (mixed mixed) mixed))
 (defun herdr-core--sentinel (process _event)
@@ -2151,9 +2092,11 @@ side by side.  With a prefix argument, choose BY first."
 
 ;; (herdr-core--current-address :: (function () mixed))
 (defun herdr-core--current-address ()
-  "The agent address of the current buffer (attach, read or list row), or nil."
+  "The agent address of the current buffer, or nil.
+An attach or read buffer's own address, else what
+`herdr-core-current-address-functions' says (a list UI's row at point)."
   (or herdr-core--attached-address
-      (and (derived-mode-p 'herdr-core-agents-mode) (herdr-core--list-address))))
+      (run-hook-with-args-until-success 'herdr-core-current-address-functions)))
 
 ;;;###autoload
 ;; (herdr-core-last-agent :: (function () mixed))
@@ -3193,583 +3136,12 @@ looking at the agent's buffer, unless `herdr-core-notify-when-visible'."  (cl-ch
           (shell-quote-argument (or (bound-and-true-p server-name) "server"))
           (shell-quote-argument (format "(herdr-core-show-agent %S)" address))))
 
-;;; Agent list buffer
-
-;; (herdr-core-column-status :: (function (mixed) mixed))
-(defun herdr-core-column-status (agent)
-  "Status cell of AGENT: status (and blocked kind), in its face."  (cl-check-type agent mixed)
-
-  (let ((status (alist-get 'status agent))
-        (blocked (alist-get 'blocked-kind agent)))
-    (propertize (if blocked (format "%s:%s" status blocked) status)
-                'face (herdr-core--status-face status))))
-
-;; (herdr-core-column-glyph :: (function (mixed) mixed))
-(defun herdr-core-column-glyph (agent)
-  "Glyph cell of AGENT."  (cl-check-type agent mixed)
-
-  (let ((status (alist-get 'status agent)))
-    (propertize (herdr-core--glyph status) 'face (herdr-core--status-face status))))
-
-;; (herdr-core-column-name :: (function (mixed) mixed))
-(defun herdr-core-column-name (agent)
-  "Display-name cell of AGENT, clickable."  (cl-check-type agent mixed)
-
-  (propertize (herdr-core--agent-display-name agent)
-              'mouse-face 'highlight
-              'help-echo "mouse-1: show this agent here"))
-
-;; (herdr-core-column-kind :: (function (mixed) mixed))
-(defun herdr-core-column-kind (agent) "Kind cell of AGENT."  (cl-check-type agent mixed)
- (or (alist-get 'kind agent) ""))
-;; (herdr-core-column-machine :: (function (mixed) mixed))
-(defun herdr-core-column-machine (agent) "Machine cell of AGENT."  (cl-check-type agent mixed)
- (alist-get 'machine agent))
-;; (herdr-core-column-space :: (function (mixed) mixed))
-(defun herdr-core-column-space (agent) "Space cell of AGENT."  (cl-check-type agent mixed)
- (or (alist-get 'space agent) ""))
-;; (herdr-core-column-tab :: (function (mixed) mixed))
-(defun herdr-core-column-tab (agent) "Tab cell of AGENT."  (cl-check-type agent mixed)
- (or (alist-get 'tab agent) ""))
-;; (herdr-core-column-address :: (function (mixed) mixed))
-(defun herdr-core-column-address (agent) "Address cell of AGENT."  (cl-check-type agent mixed)
- (alist-get 'address agent))
-;; (herdr-core-column-message :: (function (mixed) mixed))
-(defun herdr-core-column-message (agent) "Status message cell of AGENT."  (cl-check-type agent mixed)
- (or (alist-get 'msg agent) ""))
-
-;; (herdr-core-column-cwd :: (function (mixed) mixed))
-(defun herdr-core-column-cwd (agent)
-  "Working directory cell of AGENT."  (cl-check-type agent mixed)
-
-  (if-let* ((cwd (alist-get 'cwd agent))) (abbreviate-file-name cwd) ""))
-
-;; (herdr-core-column-age :: (function (mixed) mixed))
-(defun herdr-core-column-age (agent)
-  "Time since AGENT's last status change, as 5s, 3m, 2h or 4d."  (cl-check-type agent mixed)
-
-  (let ((ms (alist-get 'seq agent)))
-    (if (or (null ms) (zerop ms)) ""
-      (let ((s (truncate (max 0 (- (float-time) (/ ms 1000.0))))))
-        (cond ((< s 60) (format "%ds" s))
-              ((< s 3600) (format "%dm" (/ s 60)))
-              ((< s 86400) (format "%dh" (/ s 3600)))
-              (t (format "%dd" (/ s 86400))))))))
-
-;; The list is a `vuistack-table' (a vui.el component) mounted in the
-;; buffer.  Its columns are `herdr-core-list-columns', then hidden
-;; helper columns the default sort and the narrowing read (attention,
-;; changed, machine, space, tab), then, while grouped, the group column.
-;; Sort, filters, grouping, expansion, selection (the marks) and paging
-;; are the table's state, buffer-local, so a re-render on an hc event
-;; keeps them.
-
-;; (herdr-core--table-id :: mixed)
-(defconst herdr-core--table-id 'herdr-core-agents
-  "The `vuistack-table' id of the agent list.")
-
-;; (herdr-core--helper-columns :: mixed)
-(defconst herdr-core--helper-columns '(attention changed machine space tab)
-  "Hidden columns after `herdr-core-list-columns', in order.")
-
-;; (herdr-core--status-of-cell :: (function (mixed) mixed))
-(defun herdr-core--status-of-cell (cell)
-  "The status a status or glyph CELL string shows."  (cl-check-type cell mixed)
-
-  (let ((text (substring-no-properties (format "%s" cell))))
-    (or (car (rassoc text herdr-core-status-glyphs))
-        (car (split-string text ":")))))
-
-;; (herdr-core--compare-status-cells :: (function (mixed mixed) mixed))
-(defun herdr-core--compare-status-cells (a b)
-  "Order status or glyph cells A and B by `herdr-core-status-priority'."  (cl-check-type a mixed)
-  (cl-check-type b mixed)
-
-  (let ((pa (herdr-core--priority `((status . ,(herdr-core--status-of-cell a)))))
-        (pb (herdr-core--priority `((status . ,(herdr-core--status-of-cell b))))))
-    (- pa pb)))
-
-;; (herdr-core--age-seconds :: (function (mixed) mixed))
-(defun herdr-core--age-seconds (cell)
-  "Seconds an age CELL (5s, 3m, 2h, 4d) stands for, or nil."  (cl-check-type cell mixed)
-
-  (let ((text (format "%s" cell)))
-    (when (string-match "\\`\\([0-9]+\\)\\([smhd]\\)\\'" text)
-      (* (string-to-number (match-string 1 text))
-         (pcase (match-string 2 text) ("s" 1) ("m" 60) ("h" 3600) (_ 86400))))))
-
-;; (herdr-core--compare-ages :: (function (mixed mixed) mixed))
-(defun herdr-core--compare-ages (a b)
-  "Order age cells A and B, youngest first, blanks last."  (cl-check-type a mixed)
-  (cl-check-type b mixed)
-
-  (let ((sa (herdr-core--age-seconds a)) (sb (herdr-core--age-seconds b)))
-    (cond ((and sa sb) (- sa sb)) (sa -1) (sb 1) (t 0))))
-
-;; (herdr-core--aggregate-attention :: (function (mixed mixed) mixed))
-(defun herdr-core--aggregate-attention (_values rows)
-  "A group's attention cell: a glyph and count per attention status in ROWS."  (cl-check-type rows mixed)
-
-  (let ((statuses (mapcar (lambda (r) (alist-get 'status (plist-get r :agent))) rows)))
-    (string-join
-     (delq nil (mapcar (lambda (status)
-                         (let ((n (seq-count (lambda (s) (equal s status)) statuses)))
-                           (and (> n 0)
-                                (propertize (format "%s %d" (herdr-core--glyph status) n)
-                                            'face (herdr-core--status-face status)))))
-                       herdr-core-attention-statuses))
-     " ")))
-
-;; (herdr-core--column-props :: mixed)
-(defconst herdr-core--column-props
-  '((herdr-core-column-status :sort-fn herdr-core--compare-status-cells
-                              :aggregation herdr-core--aggregate-attention)
-    (herdr-core-column-glyph :sort-fn herdr-core--compare-status-cells
-                             :aggregation herdr-core--aggregate-attention)
-    (herdr-core-column-age :sort-fn herdr-core--compare-ages :align right))
-  "`vuistack-table' column keys the built-in cell functions add.")
-
-;; (herdr-core--group-get :: mixed)
-(defconst herdr-core--group-get #'ignore
-  "Getter for the group column; group rows have no regular cell value.")
-
-;; (herdr-core--list-column :: (function (mixed) mixed))
-(defun herdr-core--list-column (spec)
-  "The `vuistack-table' column of a `herdr-core-list-columns' SPEC."  (cl-check-type spec mixed)
-
-  ;; Elsa does not retain bindings created by pcase-let's pattern expander.
-  (pcase-let ((`(,title ,width ,fn . ,rest) spec))
-    ;; elsa-disable-next-line
-    (append (car rest)
-            ;; elsa-disable-next-line
-            (list :header title
-                  ;; elsa-disable-next-line
-                  :get (lambda (row) (or (funcall fn (plist-get row :agent)) "")))
-            ;; elsa-disable-next-line
-            (and (> width 0) (list :min-width width))
-            ;; elsa-disable-next-line
-            (cdr (assq fn herdr-core--column-props)))))
-
-;; (herdr-core--helper-index :: (function (mixed) mixed))
-(defun herdr-core--helper-index (helper)
-  "The column index of HELPER, one of `herdr-core--helper-columns'."  (cl-check-type helper mixed)
-
-  (+ (length herdr-core-list-columns) (seq-position herdr-core--helper-columns helper)))
-
-;; (herdr-core--group-index :: (function () mixed))
-(defun herdr-core--group-index ()
-  "The column index of the group column."
-  (+ (length herdr-core-list-columns) (length herdr-core--helper-columns)))
-
-;; (herdr-core--group-column :: (function (mixed) mixed))
-(defun herdr-core--group-column (headers)
-  "The group column: a group row shows its header from HEADERS (GROUP -> text)."  (cl-check-type headers mixed)
-
-  (list :header (if (symbolp herdr-core-group-by)
-                    (capitalize (format "%s" herdr-core-group-by))
-                  "Group")
-        :id :herdr-group
-        :get herdr-core--group-get
-        :grouping-value (lambda (row) (plist-get row :group))
-        :format (lambda (group)
-                  (if-let* ((text (and group (gethash group headers))))
-                      (propertize text 'face 'herdr-core-group-header)
-                    ""))
-        :disable-sort t :disable-hide t))
-
-;; (herdr-core--table-columns :: (function (mixed) mixed))
-(defun herdr-core--table-columns (headers)
-  "Every column of the list table; HEADERS as in `herdr-core--group-column'."  (cl-check-type headers mixed)
-
-  (append (mapcar #'herdr-core--list-column herdr-core-list-columns)
-          (list (list :header "attention" :key :attention :hidden t)
-                (list :header "changed" :key :changed :hidden t :sort-desc-first t)
-                (list :header "machine" :key :machine :hidden t)
-                (list :header "space" :key :space :hidden t)
-                (list :header "tab" :key :tab :hidden t))
-          (and herdr-core-group-by (list (herdr-core--group-column headers)))))
-
-;; (herdr-core--default-sort :: (function () mixed))
-(defun herdr-core--default-sort ()
-  "The table sort standing for `herdr-core-sort-predicate'.
-Attention is the multi-sort attention, then most recent change; most
-recent is the change column; any other predicate already ordered the
-rows, so no sort keeps its order."
-  (let ((attention (herdr-core--helper-index 'attention))
-        (changed (herdr-core--helper-index 'changed)))
-    (pcase herdr-core-sort-predicate
-      ('herdr-core-sort-by-attention (list (cons attention nil) (cons changed t)))
-      ('herdr-core-sort-by-recent (list (cons changed t))))))
-
-;; (herdr-core--agent-rows :: (function (mixed) mixed))
-(defun herdr-core--agent-rows (agents)
-  "AGENTS as table rows, in groups when grouped; and the group headers.
-Returns (ROWS . HEADERS), HEADERS a hash table GROUP -> header text."  (cl-check-type agents mixed)
-
-  (let ((headers (make-hash-table :test 'equal))
-        (rows nil))
-    (dolist (group (if herdr-core-group-by (herdr-core-groups agents) (list (cons nil agents))))
-      (when herdr-core-group-by
-        (puthash (car group) (funcall herdr-core-group-header-function (car group) (cdr group))
-                 headers))
-      (dolist (a (cdr group))
-        (push (list :address (alist-get 'address a) :agent a :group (car group)
-                    :attention (herdr-core--priority a) :changed (alist-get 'seq a)
-                    :machine (alist-get 'machine a) :space (alist-get 'space a)
-                    :tab (alist-get 'tab a))
-              rows)))
-    (cons (nreverse rows) headers)))
-
-;; (herdr-core--row-agent :: (function (mixed) mixed))
-(defun herdr-core--row-agent (row)
-  "The agent of table ROW, as known now."  (cl-check-type row mixed)
-
-  (or (herdr-core--find-agent (plist-get row :address)) (plist-get row :agent)))
-
-;; (herdr-core--row-action :: (function (mixed) mixed))
-(defun herdr-core--row-action (row)
-  "The table's row action: show ROW's agent here."  (cl-check-type row mixed)
-
-  (herdr-core--attach-agent (herdr-core--row-agent row) nil))
-
-;; (herdr-core--list-address :: (function ((or mixed nil)) mixed))
-(defun herdr-core--list-address (&optional pos)
-  "The agent address of the list line at POS (default point), or nil."  (cl-check-type pos mixed)
-
-  (plist-get (get-text-property (save-excursion (goto-char (or pos (point)))
-                                                (line-beginning-position))
-                                'vuistack-table-row)
-             :address))
-
-(defvar-keymap herdr-core-agents-narrow-map
-  "m" #'herdr-core-agents-narrow-machine
-  "s" #'herdr-core-agents-narrow-space
-  "t" #'herdr-core-agents-narrow-tab
-  "f" #'vuistack-table-filter
-  "/" #'herdr-core-agents-widen)
-
-(defvar-keymap herdr-core-agents-mode-map
-  :parent (make-composed-keymap vuistack-table-mode-map vui-mode-map)
-  "RET" #'herdr-core-agents-show
-  "<mouse-1>" #'herdr-core-agents-mouse-show
-  "a" #'herdr-core-agents-attach
-  "o" #'herdr-core-agents-observe
-  "r" #'herdr-core-agents-read
-  "s" #'herdr-core-agents-send
-  "b" #'herdr-core-agents-next-blocked
-  "S" #'herdr-core-agents-sort
-  "G" #'herdr-core-agents-group
-  "m" #'herdr-core-agents-mark
-  "u" #'herdr-core-agents-unmark
-  "v" #'herdr-core-agents-show-marked
-  "i" #'herdr-core-agents-interrupt
-  "e" #'herdr-core-agents-rename
-  "k" #'herdr-core-agents-kill
-  "/" herdr-core-agents-narrow-map
-  "c" #'herdr-core-new-agent
-  "g" #'herdr-core-agents-refresh
-  "?" #'herdr-core-menu
-  "n" #'herdr-core-agents-next-line
-  "p" #'herdr-core-agents-previous-line)
-
-;; (herdr-core--list-columns :: mixed)
-(defvar-local herdr-core--list-columns nil
-  "The `herdr-core-list-columns' the table state was made for.")
-
-;; (herdr-core--list-group-by :: mixed)
-(defvar-local herdr-core--list-group-by 'unset
-  "The `herdr-core-group-by' the table state groups by.")
-
-;; (herdr-core--agents-root :: mixed)
-(defvar-local herdr-core--agents-root nil
-  "The vui root instance of the list table.")
-
-;; (herdr-core--agents-dirty :: mixed)
-(defvar-local herdr-core--agents-dirty nil
-  "Non-nil when the agents buffer needs a render before it is next shown.")
-
-(define-derived-mode herdr-core-agents-mode vui-mode "Herdr-Agents"
-  "Live list of herdr-core agents on every machine, from `hc events'.
-A `vuistack-table': RET or mouse-1 shows the agent (the row action), `a'
-attaches afresh with a prefix, `o' watches, `r' reads its screen, `s'
-sends a line, `b' jumps to the next blocked agent, `S' sorts (with a
-prefix, adds to the multi-sort), `G' groups, `m'/`u' mark and `v' shows
-the marked side by side, `/' narrows and filters, `c' starts a new
-agent, `g' reconnects.  The table's own keys (`f' filter a column, `F'
-clear filters, `x' fold a group, `H'/`V' columns, `|' pin, ...) work too.
-A summary line (`herdr-core-list-summary-function') heads the table,
-whose rows are striped (`herdr-core-list-table-props').  Under Evil the
-keys win in normal and motion states, less
-`herdr-core-agents-evil-skip-keys' (`herdr-core-agents-evil-keys').
-\\{herdr-core-agents-mode-map}"
-  (setq truncate-lines t)
-  (1value (setq-local revert-buffer-function (lambda (&rest _) (herdr-core-agents-refresh))))
-  ;; The stream outlives this buffer only while `herdr-core-mode' wants it.
-  (add-hook 'kill-buffer-hook
-            (lambda () (unless (bound-and-true-p herdr-core-mode) (herdr-core-stop)))
-            nil t)
-  ;; Refreshes while hidden only mark the list dirty; render it when shown.
-  (add-hook 'window-buffer-change-functions #'herdr-core--window-buffer-changed nil t)
-  (herdr-core--bind-evil-keys))
-
-;; (herdr-core--evil-keys :: (function () mixed))
-(defun herdr-core--evil-keys ()
-  "The (KEY . BINDING) pairs of the list the Evil states get, as `kbd' strings.
-Every printable key and RET of `herdr-core-agents-mode-map' (with the
-table's keys under it), the first binding of each, less
-`herdr-core-agents-evil-skip-keys'.  Control and mouse keys are left
-out: Evil does not take them, and a C-c prefix here would hide the
-global one."
-  (let (pairs)
-    (1value
-     (map-keymap
-      (lambda (event binding)
-        (let ((key (cond ((memq event '(13 return)) "RET")
-                         ((and (characterp event) (<= 32 event 126)) (string event)))))
-          (when (and key binding (not (assoc key pairs))
-                     (not (member key herdr-core-agents-evil-skip-keys)))
-            (push (cons key binding) pairs))))
-      herdr-core-agents-mode-map))
-    (nreverse pairs)))
-
-;; (herdr-core--bind-evil-keys :: (function () mixed))
-(defun herdr-core--bind-evil-keys ()
-  "Make the list's keys win in this buffer's Evil normal and motion states.
-See `herdr-core-agents-evil-keys'.  Nothing happens without Evil."
-  (when (and herdr-core-agents-evil-keys (fboundp 'evil-local-set-key))
-    (let (keys)
-      (setq keys (herdr-core--evil-keys))
-      (mapc (lambda (state)
-              (mapc (lambda (pair)
-                      (evil-local-set-key state (kbd (car pair)) (cdr pair)))
-                    keys))
-            '(normal motion))
-      nil)))
-
-;; (herdr-core--table-seeded-p :: (function () mixed))
-(defun herdr-core--table-seeded-p ()
-  "Non-nil once the list table has state in this buffer."
-  (assoc herdr-core--table-id vuistack-table--table-states))
-
-;; (herdr-core--table-get :: (function (mixed) mixed))
-(defun herdr-core--table-get (key)
-  "KEY of the list table's state."  (cl-check-type key mixed)
-
-  (plist-get (vuistack-table-state herdr-core--table-id) key))
-
-;; (herdr-core--table-put :: (function (&rest mixed) mixed))
-(defun herdr-core--table-put (&rest plist)
-  "Set the keys of PLIST in the list table's state."  (cl-check-type plist mixed)
-
-  (while plist
-    (vuistack-table--put herdr-core--table-id (pop plist) (pop plist))))
-
-;; (herdr-core--sync-table-state :: (function () mixed))
-(defun herdr-core--sync-table-state ()
-  "Start the table state afresh when the columns changed; follow the grouping."
-  (unless (equal herdr-core--list-columns herdr-core-list-columns)
-    (setq herdr-core--list-columns herdr-core-list-columns)
-    (1value (vuistack-table-reset-state)))
-  (unless (equal herdr-core--list-group-by herdr-core-group-by)
-    (setq herdr-core--list-group-by herdr-core-group-by)
-    (when (herdr-core--table-seeded-p)
-      (herdr-core--table-put :grouping (and herdr-core-group-by (list (herdr-core--group-index)))
-                             :expanded t :page 0))))
-
-;; (herdr-core--agents-props :: (function (mixed) mixed))
-(defun herdr-core--agents-props (agents)
-  "The props of the list table showing AGENTS."  (cl-check-type agents mixed)
-
-  ;; Elsa does not retain bindings created by pcase-let's pattern expander.
-  (pcase-let ((`(,rows . ,headers) (herdr-core--agent-rows agents)))
-    (list :id herdr-core--table-id
-          ;; elsa-disable-next-line
-          :columns (herdr-core--table-columns headers)
-          ;; elsa-disable-next-line
-          :rows rows
-          :row-id (lambda (row) (plist-get row :address))
-          :action #'herdr-core--row-action
-          :enable-row-selection t
-          :page-size herdr-core-list-page-size
-          :initial-state `(:sort ,(herdr-core--default-sort)
-                           :grouping ,(and herdr-core-group-by (list (herdr-core--group-index)))
-                           :expanded t)
-          :empty (propertize "No agents (c starts one)" 'face 'shadow))))
-
-;; (herdr-core--own-table-props :: mixed)
-(defconst herdr-core--own-table-props '(:id :columns :rows :row-id)
-  "Table props `herdr-core-list-table-props' cannot replace.")
-
-;; (herdr-core--table-props :: (function (mixed) mixed))
-(defun herdr-core--table-props (agents)
-  "`herdr-core--agents-props' of AGENTS under `herdr-core-list-table-props'."  (cl-check-type agents mixed)
-
-  (let ((props (herdr-core--agents-props agents))
-        (extra herdr-core-list-table-props))
-    (while extra
-      (let ((key (pop extra)) (value (pop extra)))
-        (unless (memq key herdr-core--own-table-props)
-          (setq props (plist-put props key value)))))
-    props))
-
-;; (herdr-core-list-summary :: (function (mixed) mixed))
-(defun herdr-core-list-summary (agents)
-  "The list's summary line for AGENTS: their count, then each status's.
-Statuses come in `herdr-core-status-priority' order (statuses it does
-not name last), each in its face: \"5 agents · 1 blocked · 3 working\"."  (cl-check-type agents mixed)
-
-  (let* ((statuses (mapcar (lambda (a) (or (alist-get 'status a) "unknown")) agents))
-         (known (mapcar #'car (seq-sort-by #'cdr #'< (copy-sequence herdr-core-status-priority))))
-         (order (append known (seq-difference (seq-uniq statuses) known))))
-    (string-join
-     (cons (format "%d agent%s" (length agents) (if (= (length agents) 1) "" "s"))
-           (delq nil (mapcar (lambda (status)
-                               (let ((n (seq-count (lambda (s) (equal s status)) statuses)))
-                                 (and (> n 0)
-                                      (propertize (format "%d %s" n status)
-                                                  'face (herdr-core--status-face status)))))
-                             order)))
-     " · ")))
-
-(vui-defcomponent herdr-core--agents-view (summary table)
-  "The agent list: the SUMMARY line (or none) above the `vuistack-table' of TABLE props."
-  :render
-  (vui-fragment
-   (and summary (vui-text summary))
-   (and summary (vui-newline))
-   (apply #'vui-component 'vuistack-table table)))
-
-;; (herdr-core--agents-view-props :: (function (mixed) mixed))
-(defun herdr-core--agents-view-props (agents)
-  "The props of the list view showing AGENTS."  (cl-check-type agents mixed)
-
-  (list :summary (and herdr-core-list-summary-function
-                      (funcall herdr-core-list-summary-function agents))
-        :table (herdr-core--table-props agents)))
-
-;; (herdr-core--goto-address :: (function (mixed (or mixed nil)) mixed))
-(defun herdr-core--goto-address (address &optional column)
-  "Move to ADDRESS's line (at COLUMN), else the first agent line."  (cl-check-type address mixed)
-  (cl-check-type column mixed)
-
-  (1value (goto-char (1value (point-min))))
-  (let (found)
-    (while (and (not found) (not (eobp)))
-      (if (and address (equal (herdr-core--list-address) address))
-          (setq found t)
-        ;; From a line before the end, `forward-line' always reports 0.
-        (1value (forward-line 1))))
-    (if found
-        (move-to-column (or column 0))
-      (1value (goto-char (1value (point-min))))
-      (1value (herdr-core--skip-header 1)))))
-
-;; (herdr-core--agents-render :: (function () mixed))
-(defun herdr-core--agents-render ()
-  "Render the list table from the current agents, keeping point on its agent."
-  (setq herdr-core--agents-dirty nil)
-  (let ((address (herdr-core--list-address))
-        (column (current-column))
-        (agents (herdr-core-list)))
-    (herdr-core--sync-table-state)
-    (setq herdr-core--agents agents)
-    (let ((props (herdr-core--agents-view-props agents)))
-      (if (and herdr-core--agents-root (eq herdr-core--agents-root (herdr-core--vui-root)))
-          (vui-update herdr-core--agents-root props)
-        (setq herdr-core--agents-root
-              (herdr-core--vui-mount (apply #'vui-component 'herdr-core--agents-view props)
-                                     (buffer-name)))))
-    (set-buffer-modified-p nil)
-    (herdr-core--goto-address address column)))
-
-;; (herdr-core--maybe-render-agents :: (function (mixed) mixed))
-(defun herdr-core--maybe-render-agents (buf)
-  "Render BUF once if it is dirty and currently displayed in a window."  (cl-check-type buf mixed)
-
-  (when (and (buffer-live-p buf)
-             (buffer-local-value 'herdr-core--agents-dirty buf)
-             (get-buffer-window buf t))
-    (with-current-buffer buf
-      (when (derived-mode-p 'herdr-core-agents-mode)
-        (herdr-core--agents-render)))))
-
-;; (herdr-core--window-buffer-changed :: (function (mixed) mixed))
-(defun herdr-core--window-buffer-changed (window)
-  "Render a dirty herdr agents buffer newly displayed in WINDOW.
-On `window-buffer-change-functions' buffer-locally, so called with the window."  (cl-check-type window mixed)
-
-  (herdr-core--maybe-render-agents (window-buffer window)))
-
-;; (herdr-core--vui-root-value :: (function (mixed) mixed))
-(defun herdr-core--vui-root-value (symbol)
-  "The value of VUI root variable SYMBOL."  (cl-check-type symbol mixed)
-
-  (symbol-value symbol))
-
-;; (herdr-core--vui-old-root :: (function () mixed))
-(defun herdr-core--vui-old-root ()
-  "The mounted root from vui versions that use `vui--root-instance'."
-  (when (boundp 'vui--root-instance)
-    (herdr-core--vui-root-value 'vui--root-instance)))
-
-;; (herdr-core--vui-root :: (function () mixed))
-(defun herdr-core--vui-root ()
-  "The vui root instance mounted in this buffer, on any vui.
-Newer vui names it `vui--mounted-root', older `vui--root-instance'."
-  (cond ((boundp 'vui--mounted-root) (symbol-value 'vui--mounted-root))
-        (t (herdr-core--vui-old-root))))
-
-;; (herdr-core--vui-mount :: (function (mixed mixed) mixed))
-(defun herdr-core--vui-mount (vnode name)
-  "Mount VNODE in buffer NAME without showing it, on any vui.
-A vui whose `vui-mount' has no NO-DISPLAY argument shows the buffer, so
-the window configuration is restored around it."  (cl-check-type vnode mixed)
-  (cl-check-type name mixed)
-
-  (if (>= (or (cdr-safe (func-arity #'vui-mount)) 0) 3)
-      (vui-mount vnode name t)
-    (save-window-excursion (save-current-buffer (vui-mount vnode name)))))
-
-;; (herdr-core--skip-header :: (function (mixed) mixed))
-(defun herdr-core--skip-header (dir)
-  "Move off lines without an agent (headers, group rows) in DIR (1 or -1)."  (cl-check-type dir mixed)
-
-  (while (and (not (herdr-core--list-address))
-              (zerop (forward-line dir))
-              (not (eobp)))))
-
-;; (herdr-core-agents-next-line :: (function ((or mixed nil)) mixed))
-(defun herdr-core-agents-next-line (&optional n)
-  "Move to the next agent line (N times), skipping headers and group rows."
-  (interactive "p")  (cl-check-type n mixed)
-
-  (dotimes (_ (or n 1))
-    (let ((here (point)))
-      (forward-line 1)
-      (herdr-core--skip-header 1)
-      (unless (herdr-core--list-address) (goto-char here)))))
-
-;; (herdr-core-agents-previous-line :: (function ((or mixed nil)) mixed))
-(defun herdr-core-agents-previous-line (&optional n)
-  "Move to the previous agent line (N times), skipping headers and group rows."
-  (interactive "p")  (cl-check-type n mixed)
-
-  (dotimes (_ (or n 1))
-    (let ((here (point)))
-      (forward-line -1)
-      (herdr-core--skip-header -1)
-      (unless (herdr-core--list-address) (goto-char here)))))
+;;; Redraw
 
 ;; (herdr-core--refresh :: (function () mixed))
 (defun herdr-core--refresh ()
-  "Redraw the list buffer (keeping point), buffer names, read buffers and the mode line."
+  "Redraw buffer names, read buffers and the mode line; run `herdr-core-refresh-hook'."
   (setq herdr-core--refresh-timer nil)
-  (when-let* ((buf (get-buffer herdr-core--agents-buffer-name)))
-    (with-current-buffer buf
-      (when (derived-mode-p 'herdr-core-agents-mode)
-        (if (get-buffer-window buf t)
-            (herdr-core--agents-render)
-          (setq herdr-core--agents-dirty t)))))
   (herdr-core--sync-attach-buffer-names)
   (when herdr-core-read-follow (herdr-core--follow-reads))
   (force-mode-line-update t)
@@ -3782,275 +3154,12 @@ the window configuration is restored around it."  (cl-check-type vnode mixed)
     (setq herdr-core--refresh-timer
           (run-at-time herdr-core-refresh-delay nil (1value #'herdr-core--refresh)))))
 
-;; (herdr-core-agents-refresh :: (function () mixed))
-(defun herdr-core-agents-refresh ()
-  "Reconnect for a fresh snapshot, listing what is known meanwhile."
-  (interactive)
-  (herdr-core-reconnect)
-  (herdr-core--agents-render))
-
-;; (herdr-core--agent-at-point :: (function () mixed))
-(defun herdr-core--agent-at-point ()
-  "Agent alist for the list-buffer row at point."
-  (let ((address (herdr-core--list-address)))
-    (or (and address (or (herdr-core--find-agent address)
-                         (seq-find (lambda (a) (equal (alist-get 'address a) address))
-                                   herdr-core--agents)))
-        (user-error "No agent on this line"))))
-
-;; (herdr-core--attention-sort-label :: mixed)
-(defconst herdr-core--attention-sort-label "attention (default)"
-  "Sort choice that restores the `herdr-core-sort-predicate' order.")
-
-;; (herdr-core--agents-redraw :: (function () mixed))
-(defun herdr-core--agents-redraw ()
-  "Rebuild and print the list buffer."
-  (herdr-core--agents-render))
-
-;; (herdr-core--sort-choices :: (function () mixed))
-(defun herdr-core--sort-choices ()
-  "Column headers `herdr-core-agents-sort' offers, with their indices."
-  (append (seq-filter (lambda (c) (not (string-empty-p (car c))))
-                      (seq-map-indexed (lambda (spec i) (cons (car spec) i))
-                                       herdr-core-list-columns))
-          (list (cons "changed" (herdr-core--helper-index 'changed)))))
-
-;; (herdr-core--sort-result :: (function (mixed mixed mixed mixed mixed mixed) mixed))
-(defun herdr-core--sort-result (index multi choice current sorts next)
-  "Return the sort value for INDEX, MULTI, CHOICE, CURRENT, SORTS and NEXT."
-  (cl-check-type index mixed)
-  (cl-check-type multi mixed)
-  (cl-check-type choice mixed)
-  (cl-check-type current mixed)
-  (cl-check-type sorts mixed)
-  (cl-check-type next mixed)
-  (cond ((null index) (herdr-core--default-sort))
-        ((not multi) (list next))
-        ((null current) (append sorts (list next)))
-        ((eq (cdr current) (equal choice "changed"))
-         (mapcar (lambda (s) (if (eq s current) next s)) sorts))
-        (t (remq current sorts))))
-
-;; (herdr-core-agents-sort :: (function ((or mixed nil)) mixed))
-(defun herdr-core-agents-sort (&optional multi)
-  "Pick a column to sort by; picking the current one reverses the order.
-The attention entry restores the default sort (`herdr-core-sort-predicate').
-With prefix MULTI, add the column to the multi-sort (again: reverse it,
-a third time: drop it).  The table's state keeps the sort across updates."
-  (interactive "P")  (cl-check-type multi mixed)
-
-  (let* ((choices (herdr-core--sort-choices))
-         (at (get-text-property (point) 'vuistack-table-column-index))
-         (default (car (rassoc at choices)))
-         (choice (completing-read (format-prompt "Sort by" default)
-                                  (cons herdr-core--attention-sort-label (mapcar #'car choices))
-                                  nil t nil nil default))
-         (index (cdr (assoc choice choices)))
-         (sorts (vuistack-table--sort-list (herdr-core--table-get :sort)))
-         (current (assq index sorts))
-         (next (and index (cons index (if current (not (cdr current))
-                                        (equal choice "changed"))))))
-    (herdr-core--table-put
-     :page 0
-     :sort (herdr-core--sort-result index multi choice current sorts next))
-    (herdr-core--agents-redraw)))
-
-;; (herdr-core--read-group-by :: (function () (or symbol nil)))
-(defun herdr-core--read-group-by ()
-  "Read a list grouping choice, returning nil for the `none' choice."
-  (let ((choice (completing-read "Group by: " '("none" "machine" "space" "tab" "kind" "status")
-                                 nil t)))
-    (unless (equal choice "none") (intern choice))))
-
-;; (herdr-core-agents-group :: (function (mixed) mixed))
-(defun herdr-core-agents-group (by)
-  "Group this list BY machine, space, tab, kind, status or nothing.
-The groups are the table's grouping: `x' folds one, `X' all."
-  (interactive (list (herdr-core--read-group-by)))  (cl-check-type by mixed)
-
-  (setq-local herdr-core-group-by by)
-  (herdr-core--agents-redraw))
-
-;; (herdr-core--narrow :: (function (mixed mixed) mixed))
-(defun herdr-core--narrow (key prompt)
-  "Narrow the list to agents whose KEY is one read with PROMPT.
-The narrowing is an exact column filter on the table's KEY column."  (cl-check-type key mixed)
-  (cl-check-type prompt mixed)
-
-  (let* ((values (delete-dups (delq nil (mapcar (lambda (a) (alist-get key a)) (herdr-core-list)))))
-         (here (ignore-errors (alist-get key (herdr-core--agent-at-point))))
-         (value (completing-read prompt values nil t nil nil here))
-         (narrowing (mapcar #'herdr-core--helper-index '(machine space tab))))
-    (herdr-core--table-put
-     :page 0
-     :column-filters (append (seq-remove (lambda (f) (memq (car f) narrowing))
-                                         (herdr-core--table-get :column-filters))
-                             (list (cons (herdr-core--helper-index key) (concat "==" value)))))
-    (herdr-core--agents-redraw)
-    (message "herdr-core: showing %s %s (/ / widens)" key value)))
-
-;; (herdr-core-agents-narrow-machine :: (function () mixed))
-(defun herdr-core-agents-narrow-machine ()
-  "Show only one machine's agents."
-  (interactive)
-  (herdr-core--narrow 'machine "Machine: "))
-
-;; (herdr-core-agents-narrow-space :: (function () mixed))
-(defun herdr-core-agents-narrow-space ()
-  "Show only one space's agents."
-  (interactive)
-  (herdr-core--narrow 'space "Space: "))
-
-;; (herdr-core-agents-narrow-tab :: (function () mixed))
-(defun herdr-core-agents-narrow-tab ()
-  "Show only one tab's agents."
-  (interactive)
-  (herdr-core--narrow 'tab "Tab: "))
-
-;; (herdr-core-agents-widen :: (function () mixed))
-(defun herdr-core-agents-widen ()
-  "Show every agent again: drop the narrowing and every filter."
-  (interactive)
-  (herdr-core--table-put :filter nil :column-filters nil :page 0)
-  (herdr-core--agents-redraw))
-
-;; (herdr-core-agents-marked :: (function () mixed))
-(defun herdr-core-agents-marked ()
-  "Addresses of the marked (selected) agents still listed, in marking order."
-  (seq-filter #'herdr-core--find-agent (herdr-core--table-get :selected)))
-
-;; (herdr-core--set-marked :: (function (mixed mixed) mixed))
-(defun herdr-core--set-marked (address marked)
-  "Mark ADDRESS when MARKED, else unmark it; then go to the next agent."  (cl-check-type address mixed)
-  (cl-check-type marked mixed)
-
-  (let ((selected (remove address (herdr-core--table-get :selected))))
-    (herdr-core--table-put :selected (if marked (append selected (list address)) selected)))
-  (herdr-core--agents-redraw)
-  (herdr-core-agents-next-line))
-
-;; (herdr-core-agents-mark :: (function () mixed))
-(defun herdr-core-agents-mark ()
-  "Mark (select) the agent at point for `herdr-core-agents-show-marked'."
-  (interactive)
-  (herdr-core--set-marked (alist-get 'address (herdr-core--agent-at-point)) t))
-
-;; (herdr-core-agents-unmark :: (function () mixed))
-(defun herdr-core-agents-unmark ()
-  "Unmark the agent at point."
-  (interactive)
-  (herdr-core--set-marked (alist-get 'address (herdr-core--agent-at-point)) nil))
-
-;; (herdr-core-agents-show-marked :: (function ((or mixed nil)) mixed))
-(defun herdr-core-agents-show-marked (&optional observe)
-  "Show the marked agents (else the one at point) side by side.
-With prefix OBSERVE, watch only."
-  (interactive "P")  (cl-check-type observe mixed)
-
-  (let ((agents (or (delq nil (mapcar #'herdr-core--find-agent (herdr-core-agents-marked)))
-                    (list (herdr-core--agent-at-point)))))
-    (herdr-core--table-put :selected nil)
-    (herdr-core--agents-redraw)
-    (herdr-core-show-several agents observe)))
-
-;; (herdr-core-agents-mouse-show :: (function (mixed) mixed))
-(defun herdr-core-agents-mouse-show (event)
-  "Show the agent on the clicked line (EVENT), in the clicked window."
-  (interactive "e")  (cl-check-type event mixed)
-
-  (let ((pos (event-start event)))
-    (select-window (posn-window pos))
-    (goto-char (posn-point pos))
-    (herdr-core-agents-show)))
-
-;; (herdr-core-agents-show :: (function ((or mixed nil)) mixed))
-(defun herdr-core-agents-show (&optional reattach)
-  "Show the agent at point in this window; with prefix REATTACH, afresh.
-Runs the table's row action (`vuistack-table-activate') on a cell."
-  (interactive "P")  (cl-check-type reattach mixed)
-
-  (unless (and (not reattach) (vuistack-table-activate))
-    (herdr-core--attach-agent (herdr-core--agent-at-point) reattach)))
-
-;; (herdr-core-agents-attach :: (function ((or mixed nil)) mixed))
-(defun herdr-core-agents-attach (&optional reattach)
-  "Attach to the agent at point in its own buffer, in this window.
-With prefix REATTACH, replace an existing buffer with a fresh attach."
-  (interactive "P")  (cl-check-type reattach mixed)
-
-  (herdr-core--attach-agent (herdr-core--agent-at-point) reattach))
-
-;; (herdr-core-agents-observe :: (function () mixed))
-(defun herdr-core-agents-observe ()
-  "Watch the agent at point without typing."
-  (interactive)
-  (herdr-core--attach-agent (herdr-core--agent-at-point) nil nil t))
-
-;; (herdr-core-agents-read :: (function () mixed))
-(defun herdr-core-agents-read ()
-  "Show the screen and history of the agent at point."
-  (interactive)
-  (herdr-core--read (alist-get 'address (herdr-core--agent-at-point))))
-
-;; (herdr-core-agents-send :: (function (mixed) mixed))
-(defun herdr-core-agents-send (text)
-  "Send TEXT to the agent at point, then Enter."
-  (interactive
-   (list (read-string (format "Send to %s: "
-                              (herdr-core--agent-display-name (herdr-core--agent-at-point))))))  (cl-check-type text mixed)
-
-  (herdr-core--send (herdr-core--agent-at-point) text))
-
-;; (herdr-core-agents-interrupt :: (function () mixed))
-(defun herdr-core-agents-interrupt ()
-  "Interrupt the agent at point."
-  (interactive)
-  (herdr-core-interrupt-agent (herdr-core--agent-at-point)))
-
-;; (herdr-core-agents-rename :: (function (mixed) mixed))
-(defun herdr-core-agents-rename (title)
-  "Set the session TITLE of the agent at point."
-  (interactive (list (read-string "Title: " (herdr-core-title (herdr-core--list-address)))))  (cl-check-type title mixed)
-
-  (herdr-core-rename-agent (herdr-core--agent-at-point) title))
-
-;; (herdr-core-agents-kill :: (function () mixed))
-(defun herdr-core-agents-kill ()
-  "Kill the agent at point, after asking."
-  (interactive)
-  (herdr-core-kill-agent (herdr-core--agent-at-point)))
-
-;; (herdr-core-agents-next-blocked :: (function () mixed))
-(defun herdr-core-agents-next-blocked ()
-  "Move to the next blocked agent, wrapping around."
-  (interactive)
-  (let ((here (line-beginning-position)) first next)
-    ;; (var first :: (or int nil))
-    ;; (var next :: (or int nil))
-    (1value (save-excursion
-      (1value (goto-char (1value (point-min))))
-      (while (not (eobp))
-        (when (equal (alist-get 'status (herdr-core--find-agent (herdr-core--list-address)))
-                     "blocked")
-          (unless first (setq first (point)))
-          (when (and (not next) (> (point) here)) (setq next (point))))
-        (1value (forward-line 1)))))
-    (if-let* ((position (or next first)))
-        (goto-char position)
-      (message "No blocked agent"))))
-
 ;;;###autoload
 ;; (herdr-core-agents :: (function () mixed))
 (defun herdr-core-agents ()
-  "Pop to the live agent list of every machine; it follows `hc events'."
+  "Show the agents: run `herdr-core-list-function' (by default the picker)."
   (interactive)
-  (let ((buf (get-buffer-create herdr-core--agents-buffer-name)))
-    (with-current-buffer buf
-      (unless (derived-mode-p 'herdr-core-agents-mode)
-        (1value (herdr-core-agents-mode)))
-      (herdr-core-start)
-      (herdr-core--agents-render))
-    (pop-to-buffer buf (herdr-core--display-action 'list))))
+  (call-interactively herdr-core-list-function))
 
 ;;; Keymap and transient menu
 
@@ -4195,163 +3304,10 @@ With prefix REATTACH, replace an existing buffer with a fresh attach."
                 (append (or global-mode-string '("")) (list herdr-core--mode-line-string))))
         (herdr-core-start))
     (setq global-mode-string (delete herdr-core--mode-line-string global-mode-string))
-    (unless (get-buffer herdr-core--agents-buffer-name) (herdr-core-stop))
+    (unless (herdr-core--wanted-p) (herdr-core-stop))
     (force-mode-line-update t)))
 
 (custom-add-to-group 'herdr-core-notify 'herdr-core-mode-hook 'custom-variable)
-
-;;; Control: the list on the left, the agent at its cursor on the right
-
-(defgroup herdr-core-control nil
-  "`herdr-core-control': the agent list beside a window that follows its cursor."
-  :group 'herdr-core)
-
-;; (herdr-core-control-list-width :: number)
-(defcustom herdr-core-control-list-width 0.32
-  "Width of the list in `herdr-core-control': a fraction of the frame, or columns."
-  :type 'number
-  :group 'herdr-core-control)
-
-;; (herdr-core-control-follow :: mixed)
-(defcustom herdr-core-control-follow 'attach
-  "What the follow window shows for the agent under the list cursor.
-`attach' types into it, `observe' watches it, `read' shows its screen and
-history (hc read).  Attached buffers are kept, so going back is a swap."
-  :type '(choice (const attach) (const observe) (const read))
-  :group 'herdr-core-control)
-
-;; (herdr-core-control-debounce :: mixed)
-(defcustom herdr-core-control-debounce 0.2
-  "Seconds the list cursor must rest on a row before the follow window changes.
-Holding a motion key changes it once, where it stops."
-  :type 'number
-  :group 'herdr-core-control)
-
-;; (herdr-core-control-follow-functions :: mixed)
-(defcustom herdr-core-control-follow-functions nil
-  "Called with the agent alist each time the follow window shows a new agent."
-  :type 'hook
-  :group 'herdr-core-control)
-
-;; (herdr-core--follow-window :: mixed)
-(defvar-local herdr-core--follow-window nil
-  "The window this list buffer's follow mode shows agents in.")
-;; (herdr-core--follow-address :: mixed)
-(defvar-local herdr-core--follow-address nil
-  "The address the follow window shows.")
-;; (herdr-core--follow-timer :: mixed)
-(defvar-local herdr-core--follow-timer nil
-  "Pending follow update.")
-
-;; (herdr-core--follow-window-live :: (function () mixed))
-(defun herdr-core--follow-window-live ()
-  "This list's follow window, or the window to the right of the list's window."
-  (or (and (window-live-p herdr-core--follow-window) herdr-core--follow-window)
-      (let (list w)
-        (setq list (get-buffer-window (current-buffer)))
-        (when list
-          (setq w (window-in-direction 'right list))
-          (when w (setq herdr-core--follow-window w))))))
-
-;; (herdr-core--follow-show :: (function (mixed mixed) mixed))
-(defun herdr-core--follow-show (window agent)
-  "Show AGENT in WINDOW the way `herdr-core-control-follow' says; keep focus."  (cl-check-type window mixed)
-  (cl-check-type agent mixed)
-
-  (save-selected-window
-    (if (eq herdr-core-control-follow (1value 'read))
-        (let (address)
-          (setq address (alist-get 'address agent))
-          (herdr-core--read address t)
-          (set-window-buffer window (or (herdr-core--find-read-buffer address)
-                                        (get-buffer-create
-                                         (herdr-core-buffer-name address "read")))))
-      (herdr-core-attach-in-window
-       window agent (eq herdr-core-control-follow 'observe)))))
-
-;; (herdr-core--follow-update-now :: (function ((or mixed nil)) mixed))
-(defun herdr-core--follow-update-now (force)
-  "Update the follow window with FORCE controlling repeat display."  (cl-check-type force mixed)
-
-  (setq herdr-core--follow-timer nil)
-  (when-let* ((window (herdr-core--follow-window-live))
-              (address (herdr-core--list-address)))
-    (unless (and (not force) (equal address herdr-core--follow-address)
-                 (window-live-p window))
-      (when-let* ((agent (or (herdr-core--find-agent address)
-                             (seq-find (lambda (a) (equal (alist-get 'address a) address))
-                                       herdr-core--agents))))
-        (setq herdr-core--follow-address address)
-        (herdr-core--follow-show window agent)
-        (run-hook-with-args 'herdr-core-control-follow-functions agent)))))
-
-;; (herdr-core-follow-update :: (function ((or mixed nil)) mixed))
-(defun herdr-core-follow-update (&optional force)
-  "Show the agent under the list cursor in the follow window.
-With FORCE, show it again even when it is already there."
-  (interactive (list t))  (cl-check-type force mixed)
-
-  (herdr-core--follow-update-now force))
-
-;; (herdr-core--follow-schedule :: (function () mixed))
-(defun herdr-core--follow-schedule ()
-  "After a command in the list: show the row's agent once the cursor rests."
-  (when herdr-core--follow-timer (cancel-timer herdr-core--follow-timer))
-  (let ((buf (current-buffer)))
-    (setq herdr-core--follow-timer
-          (run-with-idle-timer
-           herdr-core-control-debounce nil
-           (lambda ()
-             (when (buffer-live-p buf)
-               (with-current-buffer buf (herdr-core-follow-update))))))))
-
-;; (herdr-core-follow-focus :: (function () mixed))
-(defun herdr-core-follow-focus ()
-  "Move to the follow window, to type into the agent shown there."
-  (interactive)
-  (herdr-core-follow-update)
-  (when-let* ((w (herdr-core--follow-window-live))) (select-window w)))
-
-(defvar-keymap herdr-core-follow-mode-map
-  "TAB" #'herdr-core-follow-focus
-  "C-c C-f" #'herdr-core-follow-update)
-
-(define-minor-mode herdr-core-follow-mode
-  "In the agent list: the window to its right shows the agent under the cursor.
-TAB moves into that window; `herdr-core-control-follow' says how it shows."
-  :lighter " Follow"
-  :group 'herdr-core-control
-  :keymap herdr-core-follow-mode-map
-  (if herdr-core-follow-mode
-      (add-hook 'post-command-hook #'herdr-core--follow-schedule nil t)
-    (remove-hook 'post-command-hook #'herdr-core--follow-schedule t)
-    (when herdr-core--follow-timer (1value (cancel-timer herdr-core--follow-timer)))
-    (setq herdr-core--follow-timer nil herdr-core--follow-address nil)))
-
-;; A buffer-local minor mode's hook joins no group on its own.
-(custom-add-to-group 'herdr-core-control 'herdr-core-follow-mode-hook 'custom-variable)
-
-;;;###autoload
-;; (herdr-core-control :: (function () mixed))
-(defun herdr-core-control ()
-  "The agent list on the left, the agent under its cursor on the right.
-Moving the cursor switches the right side (`herdr-core-control-follow');
-TAB goes into it.  The list is `herdr-core-agents'."
-  (interactive)
-  (1value (delete-other-windows))
-  (let (list-window width follow)
-    (setq list-window (selected-window))
-    (setq width (if (eq (type-of herdr-core-control-list-width) 'float)
-                    (round (* herdr-core-control-list-width (frame-width)))
-                  herdr-core-control-list-width))
-    (setq follow (split-window list-window width 'right))
-    (herdr-core-agents)
-    (1value (set-window-buffer list-window (get-buffer herdr-core--agents-buffer-name)))
-    (select-window list-window)
-    (with-current-buffer herdr-core--agents-buffer-name
-      (setq herdr-core--follow-window follow herdr-core--follow-address nil)
-      (herdr-core-follow-mode 1)
-      (herdr-core-follow-update))))
 
 (provide 'herdr-core)
 ;;; herdr-core.el ends here

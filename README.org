@@ -1,8 +1,6 @@
 #+title: herdr-core.el
 
-See every coding agent on every machine in one Emacs list, sorted by who is blocked on you, and jump into any of them.
-
-[[file:docs/showcase/agents.png]]
+See every coding agent on every machine from Emacs, sorted by who is blocked on you, and jump into any of them.
 
 Emacs client for [[https://herdr.dev/core/][herdr-core]] (=hc=): every agent on every machine the
 core reaches, with every behavior customizable. Talks only to =hc= (=hc
@@ -24,8 +22,7 @@ git clone https://github.com/davidawad/herdr-core.el ~/code/herdr-core.el
 #+end_src
 
 
-Needs Emacs 30.1+, =transient= (built in), [[https://github.com/d12frosted/vui.el][vui.el]] (MELPA), [[https://github.com/davidawad/vuistack-table][vuistack-table]]
-(a TanStack-style table component for vui; the agent list is one) and =hc= on
+Needs Emacs 30.1+, =transient= (built in) and =hc= on
 =PATH= (or =herdr-core-executable=). Attach buffers use [[https://github.com/dakra/ghostel][Ghostel]] when it is installed,
 else =term=.
 
@@ -51,18 +48,13 @@ or =orion/t3= there.
 
 | Feature | Commands | Covered by (test/) |
 |-
-| Live agent list from =hc events=, every machine | =herdr-core-agents= | =herdr-core-agents-list-buffer-and-keys=, =herdr-core-live-pod-agent-in-the-list-and-picker= |
-| The list is a vuistack-table: customizable columns, multi-sort (attention by default), grouping with attention counts (machine/space/tab/kind/status/label/function) | =S=, =C-u S=, =G=, =x= in the list | =herdr-core-list-columns-sorting-and-grouping=, =herdr-core-list-table-grouping-and-aggregation= |
-| Narrowing as column filters, global and fuzzy filters, marks as the table's selection, several marked side by side | =/ m=, =/ s=, =/ t=, =/ f=, =f=, =/ /=, =m=, =u=, =v= | =herdr-core-list-narrow-mark-and-keys=, =herdr-core-list-table-filters= |
-| Row actions and live updates that keep the table's sort, filters and selection | =RET=, mouse-1, =a=, =o=, =r= | =herdr-core-list-table-row-actions=, =herdr-core-list-table-keeps-state-across-events= |
-| A vui board like the others: striped rows (any extra table props), a status summary line, the list's keys in Evil normal/motion states | =herdr-core-list-table-props=, =herdr-core-list-summary-function=, =herdr-core-agents-evil-keys= | =herdr-core-list-table-zebra-and-props=, =herdr-core-list-summary-line=, =herdr-core-list-evil-keys=, =herdr-core-list-evil-keys-with-evil= (skipped without Evil on the load path; =make test EXTRA_LOAD_PATH="-L path/to/evil -L path/to/goto-chg"=) |
+| Listing the agents: =herdr-core-agents= runs =herdr-core-list-function= (the picker by default); a list UI built on herdr-core keeps the stream with =herdr-core-wanted-functions=, redraws on =herdr-core-refresh-hook= and names its row with =herdr-core-current-address-functions= | =herdr-core-agents= | =herdr-core-agents-runs-the-list-function=, =herdr-core-wanted-p-asks-the-mode-and-its-functions=, =herdr-core-refresh-runs-its-hook-and-follows-reads-when-asked=, =herdr-core-current-address-asks-its-functions-after-the-buffer= |
 | Attention-sorted picker, completion groups, pluggable reader | =herdr-core-switch-agent=, =herdr-core-attach-agent=, =herdr-core-observe-agent= | =herdr-core-picker-groups-and-custom-reader=, =herdr-core-switch-attach-observe-read-goto-blocked= |
 | Next/previous/last, jump to blocked, next needing attention | =herdr-core-next-agent=, =herdr-core-previous-agent=, =herdr-core-last-agent=, =herdr-core-goto-blocked=, =herdr-core-next-attention= | =herdr-core-next-previous-attention-and-scope= |
 | Switch by machine, space, tab; attach any terminal | =herdr-core-switch-machine=, =herdr-core-switch-space=, =herdr-core-switch-tab=, =herdr-core-attach-terminal= | =herdr-core-switch-machine-space-tab-and-any-terminal= |
 | Ghostel attach buffers, several side by side (columns/rows/grid/function) | =herdr-core-attach-several=, =herdr-core-attach-group= | =herdr-core-side-by-side-layouts=, =herdr-core-attach-history-hook-and-display-actions= |
 | Read buffers rendering links, files, images, diffs (pluggable renderers) | =herdr-core-read-agent= | =herdr-core-read-renders-links-files-images-and-diffs=, =herdr-core-read-remote-files-and-images-go-through-hc=, =herdr-core-read-follows-the-agent= |
 | Session names from labels (session.title, herdr.space, herdr.tab) | buffer names, =herdr-core-rename-agent= | =herdr-core-buffers-are-named-by-the-session-title= (the session-name golden table), =herdr-core-attach-buffers-follow-the-session-title= |
-| Control layout: the list on the left, the agent under its cursor on the right (attached, watched or read), switching as the cursor rests; TAB goes into it | =herdr-core-control=, =herdr-core-follow-mode=, =herdr-core-follow-focus= | =herdr-core-follow-shows-the-row-agent-in-the-follow-window=, =herdr-core-follow-schedule-debounces= |
 | Mode-line count and notifications | =herdr-core-mode= | =herdr-core-mode-line-notify-and-reconnect=, =herdr-core-notify-and-mode-line-options= |
 | Push events, poll fallback or poll only | =herdr-core-reconnect=, =herdr-core-poll= | =herdr-core-poll-policy-and-poll-fallback=, =herdr-core-event-hooks-and-machine-refresh= |
 | Send region, keys, interrupt, put a file, wait, rename, kill, schema | =herdr-core-send-region=, =herdr-core-submit-region=, =herdr-core-send-keys=, =herdr-core-interrupt-agent=, =herdr-core-put-file=, =herdr-core-wait-agent=, =herdr-core-rename-agent=, =herdr-core-kill-agent=, =herdr-core-schema= | =herdr-core-send-region-and-submit=, =herdr-core-talk-commands-go-through-hc= |
@@ -73,43 +65,19 @@ or =orion/t3= there.
 | Against a real core: launch with labels and keep, send, read and render, wait, rename, pod machine kind, OpenRPC schema | | =herdr-core-live-launch-read-render-send-and-machines= |
 | Every option grouped and documented here | | =herdr-core-every-option-is-grouped-and-documented= |
 
-** The agent list (=herdr-core-agents=)
+** Listing agents, and building a list UI
 
-The list is a [[https://github.com/d12frosted/vui.el][vui]] buffer holding one vuistack-table:
-the columns of =herdr-core-list-columns= (each may carry vuistack-table column
-keys), sorted by default by attention then most recent change (a multi-sort:
-the headings show =Status ▲1=-style marks only for shown columns), grouped by
-=herdr-core-group-by= on a group column whose rows read
-=herdr-core-group-header-function=, the agent count and, in the status column,
-a glyph and count per attention status. Sort, filters, grouping, folded groups,
-the marks (the table's row selection) and the page are the table's state: an hc
-event re-renders the table and keeps them, and point stays on its agent.
-
-=RET=/mouse-1 show (the table's row action), =a= attach (C-u: afresh), =o=
-watch, =r= read, =s= send a line, =b= next blocked, =S= sort by a column (again:
-reverse; C-u adds it to the multi-sort; "attention" restores the default), =G=
-group, =/ m= =/ s= =/ t= narrow to a machine, space or tab (an exact column
-filter, shown after the headings), =/ f= filter every column (=~text= is fuzzy,
-=Column: text= one column) and =/ /= drops the narrowing and every filter,
-=m=/=u= mark and =v= show the marked side by side, =i= interrupt, =e= rename,
-=k= kill, =c= new agent, =?= the menu, =g= reconnect, =n=/=p= next and previous
-agent. The table's own keys work too: =f= filter the column at point (its
-values offered with counts), =F= clear filters, =x=/=X= fold a group / all,
-=M=/=U= select all / none, =H=/=V= hide / show columns (=V= also shows the
-hidden attention, changed, machine, space and tab columns), =<= =>= move, =|=
-pin, =+= =-= =\== width, =]= =[= =#= pages, =T=/=B= pin a row, =c= is new agent
-here, =C= =w= cell ranges and copy, =C-c C-r= reset, =C-c C-d= the table's state.
-The keymap is =herdr-core-agents-mode-map= (its parent holds
-=vuistack-table-mode-map=); =herdr-core-agents-mode-hook= runs in the buffer.
-
-A summary line heads the table (=herdr-core-list-summary-function=, by default
-=5 agents · 1 blocked · 3 working=, statuses in =herdr-core-status-priority=
-order), and the rows are striped (=herdr-core-list-table-props=, default
-=(:zebra t)=, any other vuistack-table props too). Under Evil the list's keys win
-in normal and motion states (=herdr-core-agents-evil-keys=), so =RET= shows and
-=a= attaches there; the keys in =herdr-core-agents-evil-skip-keys= (=g= =G= =A=
-=R= and =h= =j= =k= =l=) stay Evil's, so =k= kills in Emacs state, and =?=
-then =K= kills too.
+herdr-core has no list buffer of its own: =herdr-core-agents= (the menu's and
+command map's =l=, a click on the mode-line count, the header line's =+N=) runs
+=herdr-core-list-function=, by default the picker. Its state is for any UI:
+=herdr-core-list= gives the visible agents sorted by =herdr-core-sort-predicate=,
+=herdr-core-groups= groups them by =herdr-core-group-by=. A list UI (a table,
+a board) calls =herdr-core-start= when it opens, returns non-nil from
+=herdr-core-wanted-functions= while it lives (so =hc events= keeps running
+without =herdr-core-mode=), redraws from =herdr-core-refresh-hook=, returns its
+row's address from =herdr-core-current-address-functions= (so cycling and the
+scoped commands start there), and sets =herdr-core-list-function= to its
+command.
 
 ** Read buffers (=herdr-core-read-agent=)
 
@@ -182,7 +150,8 @@ Every behavior is an option or hook, one customize group per area under
 | =herdr-core-refresh-delay= | ~0.2~ | Seconds to gather a burst of events into one redraw. |
 | =herdr-core-snapshot-timeout= | ~2~ | Seconds a picker waits for the stream's snapshot before asking =hc ls=. |
 | =herdr-core-event-functions= | ~nil~ | Functions called with each parsed message of the event stream, after it applies. |
-| =herdr-core-refresh-hook= | ~nil~ | Hook run after the list buffer, buffer names and mode line are redrawn. |
+| =herdr-core-wanted-functions= | ~nil~ | Functions of no argument that keep hc followed. The event stream (or polling) runs while =herdr-core-mode= is on or one of these returns non-nil: a list UI built on herdr-core returns non-nil while its buffer lives, and calls =herdr-core-start= when it opens. |
+| =herdr-core-refresh-hook= | ~nil~ | Hook run after a burst of changes: buffer names, read buffers and mode line are redrawn. A list UI built on herdr-core redraws itself from here. |
 
 ** =herdr-core-agents=: Which terminals are agents, and what they are called.
 
@@ -204,20 +173,14 @@ Every behavior is an option or hook, one customize group per area under
 | =herdr-core-pod-machine-regexp= | ~"-a[0-9]+\\'"~ | Machine names matching this are pods (a pod's machine name such as pod-x-a1). |
 | =herdr-core-machine-kind-function= | ~herdr-core-machine-kind~ | Function of (NAME RECORD) returning a machine's kind string. RECORD is its =hc machine ls= entry or nil; the default gives local, pod, command (a --via machine) or ssh. |
 
-** =herdr-core-list=: The agent list buffer: columns, sorting, grouping.
+** =herdr-core-list=: Ordering and grouping agents, and the command that lists them.
 
 | Option | Default | What it does |
 |-
-| =herdr-core-list-columns= | ~(("Status" 9 herdr-core-column-status...~ | Columns of the agent list table: (TITLE WIDTH FUNCTION [PROPS]). FUNCTION gets the agent alist and returns the cell's string. Built in, each =herdr-core-column-= and: status, glyph, name, kind, machine, space, tab, cwd, message, age, address. WIDTH is the column's least width; it grows to its widest cell, up to =vuistack-table-max-auto-width=. PROPS, a plist of vuistack-table column keys (:hidden t, :sort-fn, :aggregation, :action ...), goes into the column spec. |
-| =herdr-core-sort-predicate= | ~herdr-core-sort-by-attention~ | Predicate of two agents ordering every list, picker and cycle. In the list table, attention is the default multi-sort (attention, then most recent change) and most recent the change column, sorted descending; any other predicate orders the rows the table starts from. |
-| =herdr-core-group-by= | ~nil~ | What the agent list (and picker) groups by. nil: no groups; =machine=, =space=, =tab=, =kind=, =status=; (label KEY): that label; or a function of an agent returning its group name. In the list it is the table's grouping, on a group column of its own. |
+| =herdr-core-list-function= | ~herdr-core-switch-agent~ | Command =herdr-core-agents= runs to show the agents. The menu's and the command map's =l=, a click on the mode-line count and the header line's +N run it. The default is the picker; a list UI built on herdr-core (a table, a board) names its own command here. |
+| =herdr-core-sort-predicate= | ~herdr-core-sort-by-attention~ | Predicate of two agents ordering every list, picker and cycle. |
+| =herdr-core-group-by= | ~nil~ | What the agents are grouped by, in the picker and in a list UI. nil: no groups; =machine=, =space=, =tab=, =kind=, =status=; (label KEY): that label; or a function of an agent returning its group name. |
 | =herdr-core-group-order= | ~first~ | Order of groups: =first= by their first agent (attention), =name= by name. |
-| =herdr-core-group-header-function= | ~herdr-core-group-header~ | Function of (GROUP AGENTS) returning the text of a group's row. The table adds the count of agents after it, and the status columns count the agents needing attention. |
-| =herdr-core-list-page-size= | ~nil~ | Agents per page of the list table, or nil for one page. |
-| =herdr-core-list-table-props= | ~(:zebra t)~ | Extra vuistack-table props of the agent list, a plist. Each key here replaces the list's own (:zebra, :page-size, :empty, :sticky-header ...), except :id, :columns, :rows and :row-id, which the list needs and always sets itself. |
-| =herdr-core-list-summary-function= | ~herdr-core-list-summary~ | Function of the listed AGENTS returning the list's summary line, or nil. The line shows above the table; a nil function or result shows none. |
-| =herdr-core-agents-evil-keys= | ~t~ | Non-nil: the list's keys win in Evil's normal and motion states. Evil owns RET and the letters there, so without this RET runs =evil-ret= and =a= does nothing. Keys in =herdr-core-agents-evil-skip-keys= stay Evil's. |
-| =herdr-core-agents-evil-skip-keys= | ~("g" "G" "A" "R" "h" "j" "k" "l")~ | Keys of the list the Evil bindings leave alone (as =kbd= strings). By default the board-motion keys (g top, G bottom, A end of line, R reload) and the hjkl motions. =k= (kill) stays on the mode map, so it still kills in Emacs state (C-z k). |
 
 ** =herdr-core-picker=: Picking and switching agents.
 
@@ -227,6 +190,7 @@ Every behavior is an option or hook, one customize group per area under
 | =herdr-core-picker-group-by= | ~list~ | Completion groups in the picker: =list= follows =herdr-core-group-by=, nil groups nothing, else a value as in =herdr-core-group-by=. |
 | =herdr-core-completing-read-function= | ~completing-read~ | The =completing-read= herdr-core uses. |
 | =herdr-core-cycle-scope= | ~all~ | What =herdr-core-next-agent= and =herdr-core-previous-agent= cycle through: =all= agents, or those on the current agent's =machine=, =space= or =tab=. |
+| =herdr-core-current-address-functions= | ~nil~ | Functions of no argument returning the agent address the current buffer stands for. Asked, first non-nil wins, when the buffer is not an attach or read buffer: a list UI built on herdr-core returns its row's address, so cycling and the scoped commands start from that agent. |
 | =herdr-core-region-format-function= | ~herdr-core-format-region~ | Function of (BEG END) returning the text =herdr-core-send-region= sends. |
 
 ** =herdr-core-display=: Attach buffers, display actions and window layouts.
@@ -289,21 +253,11 @@ Every behavior is an option or hook, one customize group per area under
 | =herdr-core-mode= | ~nil~ | Non-nil if Herdr-Core mode is enabled. See the =herdr-core-mode= command for a description of this minor mode. Setting this variable directly does not take effect; either customize it (see the info node =Easy Customization=) or call the function =herdr-core-mode=. |
 | =herdr-core-mode-hook= | ~nil~ | Hook run after entering or leaving =herdr-core-mode=. No problems result if this variable is not bound. =add-hook= automatically binds it. (This is true for all hook variables.) |
 
-** =herdr-core-control=: The list beside a window that follows its cursor.
-
-| Option | Default | What it does |
-|-
-| =herdr-core-control-list-width= | ~0.32~ | Width of the list in =herdr-core-control=: a fraction of the frame, or columns. |
-| =herdr-core-control-follow= | ~attach~ | What the follow window shows for the agent under the list cursor: =attach= types into it, =observe= watches it, =read= shows its screen and history. Attached buffers are kept, so going back is a swap. |
-| =herdr-core-control-debounce= | ~0.2~ | Seconds the list cursor must rest on a row before the follow window changes. |
-| =herdr-core-control-follow-functions= | ~nil~ | Called with the agent alist each time the follow window shows a new agent. |
-| =herdr-core-follow-mode-hook= | ~nil~ | Hook run after entering or leaving =herdr-core-follow-mode=. |
-
 ** =herdr-core-keys=: Keys and the transient menu.
 
 | Option | Default | What it does |
 |-
-| =herdr-core-menu-repeat-command= | ~herdr-core-agents~ | Command run by pressing =herdr-core-menu-key= again inside the menu. =herdr-core-agents= opens the agent list; =herdr-core-toggle= opens or hides *herdr-core*. |
+| =herdr-core-menu-repeat-command= | ~herdr-core-agents~ | Command run by pressing =herdr-core-menu-key= again inside the menu. =herdr-core-agents= shows the agents (=herdr-core-list-function=); =herdr-core-toggle= opens or hides *herdr-core*. |
 | =herdr-core-menu-key= | ~nil~ | Global key for =herdr-core-menu=, a =key-valid-p= string such as "C-9". Bound as soon as it is set (independently of =herdr-core-mode=), and also added to =ghostel-keymap-exceptions= so it reaches Emacs from terminal buffers. Pressing it again inside the menu runs =herdr-core-menu-repeat-command=. |
 | =herdr-core-keymap-prefix= | ~nil~ | Global prefix key for =herdr-core-command-map=, such as "C-c h". Bound as soon as it is set and let through Ghostel. |
 | =herdr-core-menu-suffixes= | ~(("l" "Agent list" herdr-core-agents)...~ | Entries of =herdr-core-menu=: (KEY DESCRIPTION COMMAND). DESCRIPTION is a string or a function returning one. |
@@ -318,7 +272,6 @@ Every behavior is an option or hook, one customize group per area under
 | =herdr-core-status-working= | =default= | Working agents. |
 | =herdr-core-status-idle= | =shadow= | Idle agents. |
 | =herdr-core-status-unknown= | =shadow= | Terminals that report no status. |
-| =herdr-core-group-header= | =bold= | Group rows in the agent list. |
 | =herdr-core-mode-line= | =warning= | The mode-line segment. |
 | =herdr-core-header-current= | =inverse video= | The current agent in attach-buffer header lines. |
 | =herdr-core-link= | =link= | Links and files in read buffers. |
@@ -330,8 +283,6 @@ ERT, no CI (the repo convention): =make test= runs everything against a fake
 quasar and a pod, the change lines after it, =hc ls --json=, =hc machine
 ls --json=, the session-name golden table), and, when a real =hc= is on =PATH=
 (or =HC_BIN=), against scratch cores with short socket paths under =/tmp=.
-=make compile= byte-compiles with warnings as errors. Both first run =make
-deps=, which clones vui.el and vuistack-table into =.deps/= (git-ignored, not
-vendored); set =VUI= or =VUISTACK_TABLE= to directories of your own checkouts
-instead, or =VUI_URL=, =VUISTACK_URL= and =VUISTACK_PATH= to fetch them from
-elsewhere.
+=make compile= byte-compiles with warnings as errors. herdr-core needs no
+packages beyond Emacs; the vui agent table that used to live here is now a
+separate board built on these hooks.
